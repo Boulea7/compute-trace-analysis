@@ -14,8 +14,8 @@ import pytest
 
 import cta
 from cta import models
-from cta.synth import jtop
-from cta.synth import trtexec
+from tests._fixtures import jtop
+from tests._fixtures import trtexec
 
 
 def _summary_by_metric(

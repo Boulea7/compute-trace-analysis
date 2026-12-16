@@ -446,6 +446,4 @@ def ridgeline(ctx: context.DataContext, options: dict[str, Any]) -> ir.Chart:
         xscale="log" if options["logx"] else "linear",
         legend=False,
     )
-    return chart_helpers.single(
-        "Stacked distributions", panel, meta=chart_helpers.SKIP_SUITABILITY
-    )
+    return chart_helpers.single("Stacked distributions", panel)

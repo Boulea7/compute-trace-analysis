@@ -155,57 +155,6 @@ class CacheStore:
         tmp_meta_path.replace(meta_path)
         return table_paths
 
-    def graph_cache_path(
-        self,
-        artifact: models.TraceArtifact,
-        *,
-        goal_semantics: str = "cta_legacy",
-        collective_sync: str = "none",
-    ) -> pathlib.Path:
-        """Returns the content-addressed `.cta_graph` path for an artifact."""
-        digest = artifact.digest or compute_artifact_digest(
-            artifact, "graph_cache_v1"
-        )
-        target_dir = self.entry_dir(digest)
-        return (
-            target_dir / f"graph_{goal_semantics}_{collective_sync}.cta_graph"
-        )
-
-    def get_or_build_graph_cache(
-        self,
-        artifact: models.TraceArtifact,
-        *,
-        goal_semantics: str = "cta_legacy",
-        collective_sync: str = "none",
-        memory_budget_bytes: int = 0,
-        fail_on_cycle: bool = False,
-        scratch_dir: str = "",
-    ) -> pathlib.Path:
-        """Returns the cached `.cta_graph` path, building it on a miss."""
-        from cta.analysis import streaming
-
-        cache_path = self.graph_cache_path(
-            artifact,
-            goal_semantics=goal_semantics,
-            collective_sync=collective_sync,
-        )
-        return streaming.ensure_graph_cache(
-            artifact,
-            cache_path,
-            goal_semantics=goal_semantics,
-            collective_sync=collective_sync,
-            memory_budget_bytes=memory_budget_bytes,
-            fail_on_cycle=fail_on_cycle,
-            scratch_dir=scratch_dir,
-        )
-
-    def ensure_parquet_tables(
-        self, artifact: models.TraceArtifact
-    ) -> dict[str, pathlib.Path]:
-        """Lazily materializes Parquet tables for a bypassed artifact."""
-        adapter = plugins.ADAPTERS[artifact.format]
-        return self.get_or_ingest(artifact, adapter)
-
     def status(self) -> dict[str, int]:
         """Returns the number of cache entries and their total size.
 

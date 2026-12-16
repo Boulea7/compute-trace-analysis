@@ -8,12 +8,12 @@ and the cumulative energy integrated from the total power.
 from __future__ import annotations
 
 import datetime as datetime_module
-import json
 import pathlib
 import re
 from typing import Any
 
 import numpy as np
+import orjson
 import polars as pl
 
 from cta import models
@@ -228,7 +228,7 @@ class JtopAdapter:
         """
         frames: list[pl.DataFrame] = []
         for device, path in enumerate(sorted(artifact.paths)):
-            records = json.loads(path.read_text(encoding="utf-8"))
+            records = orjson.loads(path.read_bytes())
             if not isinstance(records, list) or not records:
                 continue
             frames.append(_samples_frame(records, device))

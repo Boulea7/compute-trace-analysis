@@ -4,7 +4,6 @@ The Polars GPU engine runs it when asked for and present.
 
 `cuda` runs a query with Polars' GPU engine (cudf-polars); anything else, a
 missing cudf-polars or a query the GPU engine fails on, gives the CPU result.
-Polars has no Metal engine, so on a Mac tables stay on the CPU.
 """
 
 from __future__ import annotations

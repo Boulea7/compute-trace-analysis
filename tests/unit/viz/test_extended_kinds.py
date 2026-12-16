@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import pathlib
 from typing import Any
-import warnings
 
 import numpy as np
 import polars as pl
@@ -18,7 +17,6 @@ from cta import models
 from cta import viz
 from cta.viz import context
 from cta.viz import registry as viz_registry
-from cta.viz import suitability
 from cta.viz.kinds import chart_helpers
 from cta.viz.kinds import host_api
 from cta.viz.kinds import memory
@@ -300,7 +298,7 @@ def _aspects() -> dict[str, models.AspectResult]:
     }
 
 
-# Every kind builds, draws on both backends, and raises no suitability warning.
+# Every kind builds and draws with Matplotlib.
 
 _RAW_KINDS: list[tuple[str, dict[str, Any]]] = [
     ("memcpy_bandwidth", {}),
@@ -327,20 +325,15 @@ _REPORT_KINDS: list[tuple[str, dict[str, Any]]] = [
 
 
 @pytest.mark.parametrize(("kind", "options"), _RAW_KINDS + _REPORT_KINDS)
-def test_kinds_build_and_draw_on_both_backends(
+def test_kinds_build_and_draw_with_matplotlib(
     kind: str, options: dict[str, Any], tmp_path: pathlib.Path
 ) -> None:
     ctx = _context(_raw(), _aspects())
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", suitability.SuitabilityWarning)
-        chart, resolved = viz.build_chart(ctx, kind, options)
+    chart, resolved = viz.build_chart(ctx, kind, options)
     assert chart.panels
     assert all(panel.traces for panel in chart.panels)
     viz.render_chart(chart, resolved, tmp_path / "a.png")
     assert (tmp_path / "a.png").stat().st_size > 1000
-    pytest.importorskip("plotly")
-    viz.render_chart(chart, resolved, tmp_path / "a.html")
-    assert "plotly" in (tmp_path / "a.html").read_text()[:200_000].lower()
 
 
 def test_new_kinds_are_registered_with_options() -> None:
@@ -819,14 +812,13 @@ def test_facet_with_nothing_drawable_explains_each_slice() -> None:
         viz.build_chart(ctx, "facet", {"kind": "memcpy_bandwidth"})
 
 
-def test_new_kinds_do_not_warn_on_a_clean_report() -> None:
+def test_new_kinds_build_on_a_clean_report() -> None:
     ctx = _context(_raw(), _aspects())
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", suitability.SuitabilityWarning)
-        for kind in (
-            "metric_radar",
-            "parallel_coords",
-            "ridgeline",
-            "idle_gaps",
-        ):
-            viz.build_chart(ctx, kind)
+    for kind in (
+        "metric_radar",
+        "parallel_coords",
+        "ridgeline",
+        "idle_gaps",
+    ):
+        chart, _ = viz.build_chart(ctx, kind)
+        assert chart.panels

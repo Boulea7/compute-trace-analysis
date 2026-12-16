@@ -1,30 +1,17 @@
-"""Export formats that draw plots: ``html``, ``pdf``, ``svg`` and ``png``.
+"""Export formats that draw static Matplotlib plots: ``pdf``, ``svg``, ``png``.
 
-``html`` writes the interactive dashboard, which needs the ``viz`` extra and
-is skipped without it. The static formats draw every plot kind marked
-``exported`` that applies to the report.
+The static formats draw every plot kind marked ``exported`` that applies to
+the report.
 """
 
 from __future__ import annotations
 
-import contextlib
 import functools
 import pathlib
 
 from cta import models
 from cta.export import writers
 from cta.viz import registry
-
-
-@writers.register_writer("html")
-def write_dashboard(
-    report: models.Report, out_dir: pathlib.Path
-) -> dict[str, pathlib.Path]:
-    """Writes ``dashboard.html``, unless plotly is missing or no plot fits."""
-    # plotly may be missing (ImportError) or nothing drawable (ValueError).
-    with contextlib.suppress(ImportError, ValueError):
-        return {"html": report.dashboard(out_dir / "dashboard.html")}
-    return {}
 
 
 def _write_figures(

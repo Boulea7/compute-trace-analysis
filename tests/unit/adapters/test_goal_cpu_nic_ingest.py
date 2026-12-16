@@ -1,8 +1,4 @@
-"""GOAL's `cpu N` and `nic N` survive the streaming ingest.
-
-The simulator reads them from the `nodes` table; the streaming sources used to
-write zeros there.
-"""
+"""GOAL's ``cpu N`` and ``nic N`` survive ingest into the ``nodes`` table."""
 
 from __future__ import annotations
 

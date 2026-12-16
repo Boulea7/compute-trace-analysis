@@ -1,8 +1,8 @@
-"""Tests for `cta.viz`: plot kinds, rendering, dashboards and the live server.
+"""Tests for ``cta.viz``: plot kinds, Matplotlib rendering and CLI plotting.
 
-Covers the plot-kind registry and spec files, the raw tables and SQL that feed
-plots, both rendering backends, `cta plot` on the command line, the manifest
-`plots:` block, and the filters of the static and the live dashboard.
+Covers the plot-kind registry and spec files, the raw tables that feed plots,
+Matplotlib rendering, ``cta plot`` on the command line, and the manifest
+``plots:`` block.
 """
 
 from __future__ import annotations
@@ -22,7 +22,6 @@ from cta import viz
 from cta.cli import app as cli_app
 from cta.viz import context
 from cta.viz import registry as viz_registry
-from cta.viz import spec as viz_spec
 
 REAL_DATA_DIR = pathlib.Path(__file__).resolve().parents[2] / "data_real"
 
@@ -119,7 +118,6 @@ def test_registry_documents_every_kind_and_rejects_unknown_options() -> None:
         "timeline",
         "waterfall",
         "history",
-        "custom",
         "kernel_drift",
         "straggler",
         "power_trace",
@@ -144,13 +142,13 @@ def test_spec_file_roundtrip_and_coercion(tmp_path: pathlib.Path) -> None:
         "  - kind: step_trace\n"
         "    rolling: '7'\n"
         "    steps: '1:4'\n"
-        "  - {kind: custom, sql: 'select 1 as a', mark: bar, x: a, y: a}\n"
+        "  - {kind: pareto, top_k: 5}\n"
     )
     plot_specs = viz.load_specs(spec_path)
     first_kind = viz.kind_catalog()[0]
     assert [plot_spec.kind for plot_spec in plot_specs] == [
         "step_trace",
-        "custom",
+        "pareto",
     ]
     assert first_kind
     step_trace_options = viz_registry.resolve_options(
@@ -185,22 +183,10 @@ def test_raw_tables_are_per_rank_relative_and_honour_slicing(
     assert expected_columns <= set(kernels.columns)
     sliced_kernels = ctx.frame("kernels", {"steps": (1, 3)})
     assert sliced_kernels["idx"].unique().sort().to_list() == [1, 2]
-    comm_kernels = ctx.frame("kernels", {"where": "category = 'comm'"})
-    assert comm_kernels["category"].unique().to_list() == ["comm"]
     with pytest.raises(
         viz_registry.NotApplicableError, match="not in this report"
     ):
         ctx.frame("jtop")
-
-
-def test_sql_over_named_tables(pair: models.Report) -> None:
-    kernel_counts = context.DataContext(pair).sql(
-        "SELECT label, count(*) AS n FROM kernels GROUP BY label ORDER BY label"
-    )
-    assert kernel_counts["label"].to_list() == ["base", "cand"]
-    assert kernel_counts["n"].to_list() == [12, 12]
-    with pytest.raises(ValueError, match="SQL error"):
-        context.DataContext(pair).sql("SELECT nope FROM kernels")
 
 
 @pytest.mark.parametrize(
@@ -228,7 +214,7 @@ def test_sql_over_named_tables(pair: models.Report) -> None:
         "metric_correlation",
     ],
 )
-def test_kinds_build_and_render_both_backends(
+def test_kinds_build_and_render_with_matplotlib(
     pair: models.Report, kind: str, tmp_path: pathlib.Path
 ) -> None:
     ctx = context.DataContext(pair)
@@ -239,10 +225,6 @@ def test_kinds_build_and_render_both_backends(
         pair.plot(kind=kind, path=png_path)
     assert chart.panels
     assert png_path.stat().st_size > 1000
-    pytest.importorskip("plotly")
-    html_path = tmp_path / f"{kind}.html"
-    pair.plot(kind=kind, path=html_path)
-    assert "plotly" in html_path.read_text()[:200000].lower()
 
 
 def test_step_trace_flags_a_drifting_run(tmp_path: pathlib.Path) -> None:
@@ -365,79 +347,7 @@ def test_report_json_carries_created_at_for_history(
     assert saved_report["created_at"] and saved_report["cta_version"]
 
 
-def test_custom_plot_from_sql_and_report_table(
-    pair: models.Report, tmp_path: pathlib.Path
-) -> None:
-    ctx = context.DataContext(pair)
-    chart, _ = viz.build_chart(
-        ctx,
-        "custom",
-        {
-            "sql": "SELECT idx, label, duration_ms FROM steps",
-            "mark": "line",
-            "x": "idx",
-            "y": "duration_ms",
-            "color": "label",
-        },
-    )
-    assert [trace.name for trace in chart.panels[0].traces] == ["base", "cand"]
-    chart, _ = viz.build_chart(
-        ctx,
-        "custom",
-        {
-            "source": "kernels",
-            "mark": "bar",
-            "x": "category",
-            "y": "duration_ms",
-            "agg": "sum",
-            "facet": "label",
-        },
-    )
-    assert len(chart.panels) == 2
-    chart, _ = viz.build_chart(
-        ctx,
-        "custom",
-        {
-            "source": "report:kernels.by_family",
-            "mark": "barh",
-            "x": "delta",
-            "y": "op_family",
-        },
-    )
-    assert chart.panels[0].traces
-    with pytest.raises(ValueError, match="not a column"):
-        viz.build_chart(
-            ctx,
-            "custom",
-            {
-                "source": "kernels",
-                "mark": "line",
-                "x": "nope",
-                "y": "duration_ms",
-            },
-        )
-
-
-def test_dashboard_has_tabs_filters_and_skips_what_does_not_apply(
-    pair: models.Report, tmp_path: pathlib.Path
-) -> None:
-    pytest.importorskip("plotly")
-    dashboard_path = pair.dashboard(tmp_path / "d.html")
-    html = dashboard_path.read_text()
-    assert 'data-tab="steps"' in html
-    assert 'class="f-label"' in html
-    assert "plots not applicable" in html
-    # plotly.js is embedded, so the page works offline.
-    assert "Plotly.newPlot" in html
-    assert dashboard_path.stat().st_size > 1_000_000
-    cdn_path = pair.dashboard(
-        tmp_path / "cdn.html", cdn=True, kinds=["step_trace"]
-    )
-    assert cdn_path.stat().st_size < 500_000
-    assert "cdn.plot.ly" in cdn_path.read_text()
-
-
-def test_cli_list_kinds_spec_html_and_errors(
+def test_cli_list_kinds_spec_and_errors(
     pair: models.Report, tmp_path: pathlib.Path
 ) -> None:
     cli_runner = testing.CliRunner()
@@ -488,29 +398,6 @@ def test_cli_list_kinds_spec_html_and_errors(
     )
     assert result.exit_code == 2
     assert "not accepted" in result.output
-    result = cli_runner.invoke(
-        cli_app.app,
-        [
-            "plot",
-            str(base_path),
-            "--sql",
-            "SELECT idx, duration_ms FROM steps",
-            "--mark",
-            "line",
-            "--x",
-            "idx",
-            "--y",
-            "duration_ms",
-            "-o",
-            str(figures_dir),
-            "-f",
-            "svg",
-            "--cache-dir",
-            str(cache_dir),
-        ],
-    )
-    assert result.exit_code == 0
-    assert (figures_dir / "custom.svg").exists()
     history_pattern = _write_history_reports(
         tmp_path / "h", [10, 10.1, 9.9, 10, 10.2]
     )
@@ -572,7 +459,7 @@ def test_real_ddp_rank_plots(tmp_path: pathlib.Path) -> None:
 def test_steps_only_bundle_gets_the_same_warmup_slicing_as_the_aspects(
     tmp_path: pathlib.Path,
 ) -> None:
-    from cta.synth import trtexec
+    from tests._fixtures import trtexec
 
     timing_path = tmp_path / "timing.json"
     trtexec.write_timing(timing_path, queries=12)
@@ -622,7 +509,7 @@ def test_multi_trial_groups_keep_trials_apart(tmp_path: pathlib.Path) -> None:
 
 
 def test_ncu_plots_do_not_pool_groups(tmp_path: pathlib.Path) -> None:
-    from cta.synth import ncu
+    from tests._fixtures import ncu
 
     base_path = tmp_path / "a.csv"
     cand_path = tmp_path / "b.csv"
@@ -643,17 +530,6 @@ def test_ncu_plots_do_not_pool_groups(tmp_path: pathlib.Path) -> None:
         len(panel.traces[0].y or []) for panel in util_chart.panels
     ]
     assert plotted_per_label == kernels_per_label
-
-
-def test_dashboard_filters_in_the_page(
-    pair: models.Report, tmp_path: pathlib.Path
-) -> None:
-    pytest.importorskip("plotly")
-    page = pair.dashboard(tmp_path / "d.html").read_text()
-    # The group filter also works on category axes.
-    assert 'const LABELS=new Set(["base", "cand"])' in page
-    assert "keep=cat.map" in page
-    assert "meta.step_axes" in page
 
 
 def _two_gpu_trace(path: pathlib.Path, steps: int = 8) -> pathlib.Path:
@@ -766,94 +642,6 @@ def test_device_and_rank_filters_reach_metrics_and_plots(
     )
 
 
-def test_live_session_recomputes_aggregates_for_device_and_step_window(
-    tmp_path: pathlib.Path,
-) -> None:
-    pytest.importorskip("plotly")
-    from cta.viz import server
-
-    report = cta.analyze(
-        _two_gpu_trace(tmp_path / "t.json"), label="g", cache_dir=tmp_path / "c"
-    )
-    session = server.LiveSession(
-        report,
-        [
-            viz.PlotSpec("family_share"),
-            viz.PlotSpec("breakdown"),
-            viz.PlotSpec("step_trace"),
-        ],
-    )
-    assert session.choices["devices"] == [0, 1]
-    assert session.choices["nsteps"] == 8
-    # Without a filter nothing is recomputed.
-    assert session.report_for(server.Filters()) is report
-    device0_report = session.report_for(server.Filters(devices=(0,)))
-    assert _metric_value(device0_report, "total_kernel_ms") == pytest.approx(
-        8 * 0.1
-    )
-    window_report = session.report_for(server.Filters(steps=(2, 5)))
-    assert _metric_value(window_report, "total_steps") == 3.0
-    device1_window_report = session.report_for(
-        server.Filters(devices=(1,), steps=(0, 4))
-    )
-    assert _metric_value(device1_window_report, "kernel_launches") == 4.0
-    breakdown_card = next(
-        card for card in session.cards if card.stem == "breakdown"
-    )
-    response = session.plot(breakdown_card, server.Filters(devices=(0,)))
-    fig = json.loads(response["figure"])
-    assert fig["data"] and "error" not in response
-    # An empty group selection is reported as an error, not a crash.
-    assert "error" in session.plot(breakdown_card, server.Filters(labels=()))
-
-
-def test_live_server_answers_filter_queries_over_http(
-    tmp_path: pathlib.Path,
-) -> None:
-    pytest.importorskip("plotly")
-    import threading
-    import urllib.request
-
-    from cta.viz import server
-
-    report = cta.analyze(
-        _two_gpu_trace(tmp_path / "t.json"), label="g", cache_dir=tmp_path / "c"
-    )
-    httpd, _ = server.make_server(
-        report, [viz.PlotSpec("family_share"), viz.PlotSpec("step_trace")]
-    )
-    server_thread = threading.Thread(target=httpd.serve_forever, daemon=True)
-    server_thread.start()
-    try:
-        base_url = f"http://127.0.0.1:{httpd.server_address[1]}"
-        page = urllib.request.urlopen(base_url + "/").read().decode()
-        assert 'class="f-device"' in page
-        assert "/api/plot" in page
-        assert "live:" in page
-        meta = json.loads(urllib.request.urlopen(base_url + "/api/meta").read())
-        assert meta["devices"] == [0, 1]
-
-        def plotted_values(query: str) -> list[float]:
-            """Returns every y value of plot 0 under one filter query."""
-            plot_url = f"{base_url}/api/plot?id=0&{query}"
-            response = json.loads(urllib.request.urlopen(plot_url).read())
-            figure = json.loads(response["figure"])
-            return [y for trace in figure["data"] for y in trace["y"]]
-
-        device0_total = sum(plotted_values("devices=0"))
-        device1_total = sum(plotted_values("devices=1"))
-        all_devices_total = sum(plotted_values(""))
-        assert device0_total < device1_total < all_devices_total
-        unknown_plot_url = base_url + "/api/plot?id=99"
-        unknown_plot = json.loads(
-            urllib.request.urlopen(unknown_plot_url).read()
-        )
-        assert "error" in unknown_plot
-    finally:
-        httpd.shutdown()
-        httpd.server_close()
-
-
 def test_trace_analysis_catalog_registration() -> None:
     """All five trace analysis kinds are in the catalog."""
     catalog = {kind.name: kind for kind in viz_registry.kind_catalog()}
@@ -878,10 +666,10 @@ def test_trace_analysis_catalog_registration() -> None:
         assert len(kind.options) >= 5
 
 
-def test_trace_analysis_dual_backend_svg_and_png(
+def test_trace_analysis_svg_and_png(
     pair: models.Report, tmp_path: pathlib.Path
 ) -> None:
-    """All five kinds render to PNG, SVG and Plotly HTML."""
+    """All five kinds render to PNG and SVG."""
     ctx = context.DataContext(pair)
     kinds = (
         "metric_trace",
@@ -895,7 +683,6 @@ def test_trace_analysis_dual_backend_svg_and_png(
         assert chart.panels
         png_path = tmp_path / f"{kind}.png"
         svg_path = tmp_path / f"{kind}.svg"
-        html_path = tmp_path / f"{kind}.html"
 
         viz.render_chart(chart, opts, png_path)
         assert png_path.stat().st_size > 1000
@@ -904,11 +691,6 @@ def test_trace_analysis_dual_backend_svg_and_png(
         assert svg_path.stat().st_size > 500
         svg_content = svg_path.read_text()
         assert "<svg" in svg_content
-
-        pytest.importorskip("plotly")
-        viz.render_chart(chart, opts, html_path)
-        assert html_path.stat().st_size > 1000
-        assert "plotly" in html_path.read_text()[:200000].lower()
 
 
 def test_trace_analysis_options_and_modes(
@@ -1207,10 +989,10 @@ def test_queue_depth_catalog_registration() -> None:
         assert viz_registry.get_kind(alias).name == "queue_depth"
 
 
-def test_queue_depth_dual_backend_rendering(
+def test_queue_depth_static_rendering(
     pair: models.Report, tmp_path: pathlib.Path
 ) -> None:
-    """queue_depth renders on both backends."""
+    """queue_depth renders to PNG, SVG and PDF."""
     ctx = context.DataContext(pair)
     chart, opts = viz.build_chart(ctx, "queue_depth", {"by": "category"})
     assert chart.panels
@@ -1219,7 +1001,6 @@ def test_queue_depth_dual_backend_rendering(
     png_path = tmp_path / "qd.png"
     svg_path = tmp_path / "qd.svg"
     pdf_path = tmp_path / "qd.pdf"
-    html_path = tmp_path / "qd.html"
 
     viz.render_chart(chart, opts, png_path)
     assert png_path.stat().st_size > 1000
@@ -1231,11 +1012,6 @@ def test_queue_depth_dual_backend_rendering(
     viz.render_chart(chart, opts, pdf_path)
     assert pdf_path.stat().st_size > 1000
 
-    pytest.importorskip("plotly")
-    viz.render_chart(chart, opts, html_path)
-    assert html_path.stat().st_size > 1000
-    assert "plotly" in html_path.read_text()[:200000].lower()
-
     # Test options: stream, total, and bins=0
     for by_mode in ("stream", "total"):
         c_by, _ = viz.build_chart(ctx, "queue_depth", {"by": by_mode})
@@ -1243,48 +1019,6 @@ def test_queue_depth_dual_backend_rendering(
 
     c_bins0, _ = viz.build_chart(ctx, "queue_depth", {"bins": 0})
     assert c_bins0.panels[0].traces
-
-
-def test_dashboard_html_controls_and_suitability_badges(
-    pair: models.Report, tmp_path: pathlib.Path
-) -> None:
-    """The dashboard HTML has kind selectors and suitability boxes."""
-    pytest.importorskip("plotly")
-    dashboard_path = pair.dashboard(tmp_path / "dash_controls.html", cdn=True)
-    html_content = dashboard_path.read_text()
-
-    assert 'class="card-header"' in html_content
-    assert 'class="kind-switcher"' in html_content
-    assert 'class="suitability-callouts"' in html_content
-    assert 'class="badge' in html_content
-    assert 'data-default="' in html_content
-    assert "Switch to:" in html_content or "Data suits" in html_content
-
-
-def test_live_server_kind_switching_api(
-    pair: models.Report,
-) -> None:
-    """/api/plot switches kinds and returns the suitability warnings."""
-    pytest.importorskip("plotly")
-    from cta.viz import server
-
-    session = server.LiveSession(pair, [viz_spec.PlotSpec("step_trace")])
-    card = session.cards[0]
-
-    # Switch to boxplot
-    res_box = session.plot(card, server.Filters(), kind="boxplot")
-    assert "figure" in res_box
-    assert res_box.get("stem") == "boxplot"
-    assert "suitability" in res_box
-    assert isinstance(res_box["suitability"], list)
-    assert len(res_box["alternatives"]) == len(res_box["suitability"])
-
-    # Switch to queue_depth
-    res_qd = session.plot(card, server.Filters(), kind="queue_depth")
-    assert "figure" in res_qd
-    assert res_qd.get("stem") == "queue_depth"
-    assert "suitability" in res_qd
-    assert isinstance(res_qd["suitability"], list)
 
 
 def _kernel_context(rows: list[dict[str, Any]]) -> context.DataContext:
@@ -1361,36 +1095,6 @@ def test_queue_depth_counts_each_gpu_on_its_own() -> None:
         ctx, "queue_depth", {"by": "total", "devices": "split"}
     )
     assert len(split.panels[0].traces) == 4
-
-
-def test_suggested_alternatives_are_registered_kinds() -> None:
-    import ast
-    import re
-
-    from cta.viz import suitability
-
-    tree = ast.parse(pathlib.Path(suitability.__file__).read_text())
-    suggested: set[str] = set()
-    for node in ast.walk(tree):
-        if (
-            isinstance(node, ast.Constant)
-            and isinstance(node.value, str)
-            and "Suggested alternatives:" in node.value
-        ):
-            tail = node.value.split("Suggested alternatives:")[1]
-            suggested.update(re.findall(r"'([a-z_]+)'", tail))
-    assert suggested
-    for name in suggested:
-        assert viz_registry.get_kind(name).name
-
-
-def test_dashboard_suggests_only_registered_kinds() -> None:
-    from cta.viz import dashboard
-
-    warning = "Too few. Suggested alternatives: 'bar', 'metric_dist'."
-    markup = dashboard._badges_html([warning], 3, "violin")
-    assert 'data-kind="metric_dist"' in markup
-    assert 'data-kind="bar"' not in markup
 
 
 _EXTENDED_KINDS = (

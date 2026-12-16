@@ -95,43 +95,10 @@ class AnalysisConfig:
         scope_depth: Scope level kernels are attributed to. None uses the
             innermost scope; N >= 1 uses the N-th enclosing level, counted
             from the outermost.
-        predict: A what-if scenario (rules joined by ``;``, see
-            ``cta.analysis.whatif``) that the ``whatif`` aspect applies to the
-            baseline and compares with the measured candidates; None applies
-            none.
-        interconnect: An interconnect (``cta.analysis.interconnect.parse``,
-            such as ``"gpus_per_node=8,inter=5us:50GB/s,algo=ring"``) on
-            which the ``whatif`` aspect prices the baseline's communication
-            before predicting the candidates; None leaves it as recorded.
-        baseline_interconnect: The interconnect the baseline was measured
-            on, so recorded communication times are scaled by how much
-            ``interconnect`` costs against it; None keeps them as recorded.
         cache_dir: Directory of the Parquet ingest cache.
-        streaming: Execution-graph streaming mode: ``"auto"``, ``"exact"``,
-            ``"frontier"``, ``"windowed"``, ``"aggregate"`` or ``"off"``.
-        graph_engine: Out-of-core / streaming DAG engine (``"gridgraph"``,
-            ``"graphchi"``, ``"xstream"``, ``"frontier"``).
-        quantile_sketch: Streaming quantile algorithm for Engine A
-            (``"ddsketch"``, ``"kll"``, ``"gk"``, ``"exact"``).
-        memory_budget_bytes: Hard RAM cap for streaming/out-of-core passes
-            (0 auto-detects 60% of available memory).
-        collective_sync: Cross-rank collective modeling (``"none"`` or
-            ``"barrier"``).
-        goal_semantics: GOAL interpretation (``"cta_legacy"`` or ``"strict"``).
-        window_size: Frontier / windowed solver cache size in nodes.
-        fail_on_cycle: Raise ``RuntimeError`` when a cycle is detected.
-        extract_critical_path_ops: Populate the exact critical-path op chain.
-        delay_attribution: Run Scalasca backward wait-state & delay root-cause
-            attribution (IPDPS '12) during Pass 2.
-        scratch_dir: Optional directory for out-of-core scratch files.
-        accelerator: Where the analysis runs: ``"auto"`` (a GPU when there
-            is one and the job is big enough), ``"cpu"``, ``"cuda"`` or
-            ``"metal"``.
-            The CPU is the fallback for a device that is missing (see
-            ``cta._device``).
-        parquet_bypass_bytes: Raw artifact size threshold above which
-            ``streaming="auto"`` bypasses full ``nodes``/``edges`` Parquet
-            materialization in favor of ``.cta_graph`` caching.
+        accelerator: Where table queries run: ``"auto"`` (Polars GPU when a
+            CUDA GPU is available and the table is large enough), ``"cpu"``
+            or ``"cuda"``. The CPU is the fallback (see ``cta._device``).
     """
 
     aspects: tuple[str, ...] | None = None
@@ -145,24 +112,9 @@ class AnalysisConfig:
     ranks: tuple[int, ...] | None = None
     devices: tuple[int, ...] | None = None
     scope_depth: int | None = None
-    predict: str | None = None
-    interconnect: str | None = None
-    baseline_interconnect: str | None = None
     cache_dir: pathlib.Path = dataclasses.field(
         default_factory=lambda: pathlib.Path(".cta_cache")
     )
-    streaming: str = "auto"
-    graph_engine: str = "gridgraph"
-    quantile_sketch: str = "ddsketch"
-    memory_budget_bytes: int = 0
-    collective_sync: str = "none"
-    goal_semantics: str = "cta_legacy"
-    window_size: int = 262144
-    fail_on_cycle: bool = False
-    extract_critical_path_ops: bool = False
-    delay_attribution: bool = False
-    scratch_dir: pathlib.Path | None = None
-    parquet_bypass_bytes: int = 2 * 1024**3
     accelerator: str = "auto"
 
 
@@ -210,47 +162,6 @@ class BottleneckShift:
     shares_baseline: dict[str, float]
     shares_candidate: dict[str, float]
     summary: str
-
-
-@dataclasses.dataclass(slots=True, frozen=True)
-class Recommendation:
-    """One optimization the evidence in a trace supports.
-
-    The ceiling is the most the change could save, not a prediction: it is
-    the time the trace shows being lost, taken out as a whole. How it was
-    measured is in ``basis``.
-
-    Attributes:
-        group_label: Label of the group the advice is for.
-        priority: Position among the group's recommendations, 1 being the
-            one with the largest ceiling.
-        rule: Which rule found it (``launch_bound``, ``exposed_comm``,
-            ``exposed_copies``, or ``whatif:<op family>``).
-        title: What is wrong, in one line.
-        action: What to try.
-        ceiling_ms: The most it could save, in ms per step (``per`` is
-            ``"step"``) or for the whole recorded graph (``"run"``).
-        ceiling_pct: ``ceiling_ms`` as a percentage of the step, or of the
-            graph's critical path.
-        per: ``"step"`` or ``"run"``.
-        basis: ``"measured-removal"``: the loss was measured on the timeline
-            (idle gaps, communication or copies that no compute covers) and
-            removed on paper. ``"whatif-removal"``: the op family's time was
-            set to zero in the execution graph and the critical path solved
-            again (``cta whatif``).
-        evidence: The numbers behind it, by name.
-    """
-
-    group_label: str
-    priority: int
-    rule: str
-    title: str
-    action: str
-    ceiling_ms: float
-    ceiling_pct: float
-    per: str
-    basis: str
-    evidence: dict[str, float | str]
 
 
 @dataclasses.dataclass(slots=True)
@@ -319,8 +230,6 @@ class Report:
         groups: The analysed groups; the first one is the baseline.
         aspects: Aspect results keyed by aspect name.
         diagnoses: Bottleneck regime of each candidate versus the baseline.
-        recommendations: Optimization advice of every group, ranked within
-            each group by its ceiling (see ``Recommendation``).
         violations: Regression gates that failed.
         sources: Plot inputs, not part of the exported report. Per group id,
             one map of table name -> cached Parquet path per trial.
@@ -336,9 +245,6 @@ class Report:
         default_factory=dict, repr=False
     )
     config: AnalysisConfig | None = dataclasses.field(default=None, repr=False)
-    recommendations: list[Recommendation] = dataclasses.field(
-        default_factory=list
-    )
 
     def aspect(self, name: str) -> AspectResult:
         """Returns the result of one aspect.
@@ -395,12 +301,12 @@ class Report:
         path: str | pathlib.Path | None = None,
         **kwargs: Any,
     ) -> Any:
-        """Draws one plot of the report.
+        """Draws one static Matplotlib plot of the report.
 
         Args:
             kind: Plot kind (see ``cta plot --list-kinds``).
-            path: File to save the figure to; a ``.html`` path gives an
-                interactive Plotly file. None does not save the figure.
+            path: File to save the figure to (PDF, SVG or PNG). None does not
+                save the figure.
             **kwargs: Options passed to ``cta.viz.render_plot`` (style, dpi
                 and the options the plot kind declares).
 
@@ -411,70 +317,6 @@ class Report:
 
         return viz.render_plot(
             self, kind=kind, path=pathlib.Path(path) if path else None, **kwargs
-        )
-
-    def dashboard(
-        self,
-        path: str | pathlib.Path,
-        *,
-        title: str = "CTA report",
-        cdn: bool = False,
-        kinds: Iterable[str] | None = None,
-        selection: Any = None,
-        **options: Any,
-    ) -> pathlib.Path:
-        """Writes one interactive HTML dashboard of the report.
-
-        Needs the ``viz`` extra.
-
-        Args:
-            path: The HTML file to write.
-            title: Title of the dashboard page.
-            cdn: If True, the page loads plotly from a CDN instead of
-                embedding it.
-            kinds: Plot kinds to include. None uses the default plot set
-                for the report's data.
-            selection: A ``cta.viz.linking.Selection``: the step and kernel
-                family every chart follows.
-            **options: Options passed to every plot kind in ``kinds``.
-                Ignored when ``kinds`` is None.
-
-        Returns:
-            The path of the written dashboard.
-        """
-        from cta.viz import context
-        from cta.viz import dashboard as viz_dashboard
-        from cta.viz import spec
-
-        specs = (
-            [spec.PlotSpec(kind, dict(options)) for kind in kinds]
-            if kinds
-            else None
-        )
-        return viz_dashboard.build_dashboard(
-            context.DataContext(self, selection=selection),
-            specs,
-            pathlib.Path(path),
-            title=title,
-            cdn=cdn,
-        ).path
-
-    def to_latex(
-        self, path: str | pathlib.Path | None = None, **kwargs: Any
-    ) -> str:
-        """Renders the aspect summaries as LaTeX booktabs tables.
-
-        Args:
-            path: File to write the LaTeX to; None only returns it.
-            **kwargs: Options passed to ``cta.export.latex.export_latex``.
-
-        Returns:
-            The LaTeX source.
-        """
-        from cta.export import latex
-
-        return latex.export_latex(
-            self, path=pathlib.Path(path) if path else None, **kwargs
         )
 
     def to_markdown(self, path: str | pathlib.Path | None = None) -> str:

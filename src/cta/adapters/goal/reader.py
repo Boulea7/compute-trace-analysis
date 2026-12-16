@@ -15,9 +15,9 @@ import numpy as np
 import polars as pl
 import pyarrow as pa
 
-from cta import _native as native
 from cta import models
 from cta import plugins
+from cta._fast import goal as fast_goal
 from cta.adapters import common
 from cta.adapters.chakra import reader
 
@@ -94,7 +94,7 @@ def _bin_nodes_frame(
             "dst_rank": dst_ranks.astype(np.int32),
             "message_tag": np.array(records["tag"], dtype=np.uint32, copy=True),
             "num_ops": np.zeros(num_nodes, dtype=np.uint64),
-            "pg_name": [""] * num_nodes,
+            "pg_name": pl.repeat("", num_nodes, dtype=pl.String, eager=True),
             "cpu": records["proc"].astype(np.uint16),
             "nic": records["nic"].astype(np.uint16),
         },
@@ -146,7 +146,9 @@ def _bin_edges_frames(
                     "rank": np.full(len(src_ids), rank, dtype=np.uint32),
                     "src_id": src_ids,
                     "dst_id": dst_ids,
-                    "dep_kind": [dep_kind] * len(src_ids),
+                    "dep_kind": pl.repeat(
+                        dep_kind, len(src_ids), dtype=pl.String, eager=True
+                    ),
                 },
                 schema=reader.EDGES_SCHEMA,
             )
@@ -226,10 +228,27 @@ def _decode_goal_mmap(
 
 def _parse_goal_bin(path: pathlib.Path) -> tuple[pl.DataFrame, pl.DataFrame]:
     """Parses a GOAL binary schedule into ``nodes`` and ``edges`` frames."""
-    columns = native.read_goal_bin(str(path))
-    return common.chunk_to_graph_frames(
-        columns, reader.NODES_SCHEMA, reader.EDGES_SCHEMA
+    if path.stat().st_size == 0:
+        return (
+            pl.DataFrame(schema=reader.NODES_SCHEMA),
+            pl.DataFrame(schema=reader.EDGES_SCHEMA),
+        )
+    with (
+        path.open("rb") as fh,
+        mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as mapped,
+    ):
+        node_frames, edge_frames = _decode_goal_mmap(mapped, path)
+    nodes = (
+        pl.concat(node_frames, how="vertical")
+        if node_frames
+        else pl.DataFrame(schema=reader.NODES_SCHEMA)
     )
+    edges = (
+        pl.concat(edge_frames, how="vertical")
+        if edge_frames
+        else pl.DataFrame(schema=reader.EDGES_SCHEMA)
+    )
+    return nodes, edges
 
 
 # Codes the native text reader gives to op classes and dependency kinds.
@@ -270,7 +289,7 @@ def parse_goal_text(path: pathlib.Path) -> tuple[pl.DataFrame, pl.DataFrame]:
         ValueError: If the text is not UTF-8, or holds a number too large for
             its column.
     """
-    columns = native.read_goal(str(path))
+    columns = fast_goal.read_goal(str(path))
     op_class = pl.Series(columns["op_class"])
     nodes = pl.DataFrame(
         {
@@ -365,9 +384,7 @@ class GoalAdapter:
     ) -> dict[str, pathlib.Path]:
         """Converts the artifact's schedules to nodes/edges/traffic tables.
 
-        Streams chunks from native C++ readers directly into zstd Parquet row
-        groups in bounded RAM. The traffic table counts point-to-point sends
-        only.
+        The traffic table counts point-to-point sends only.
 
         Args:
             artifact: The GOAL artifact to read.
@@ -377,40 +394,35 @@ class GoalAdapter:
             The table names ``"nodes"``, ``"edges"`` and ``"traffic"`` mapped
             to their Parquet paths.
         """
-        out_dir.mkdir(parents=True, exist_ok=True)
-        nodes_path = out_dir / "nodes.parquet"
-        edges_path = out_dir / "edges.parquet"
-        traffic_acc = common.OnlineTrafficAccumulator(include_collectives=False)
+        node_frames: list[pl.DataFrame] = []
+        edge_frames: list[pl.DataFrame] = []
+        for path in sorted(artifact.paths):
+            nodes_df, edges_df = (
+                _parse_goal_bin(path)
+                if _is_goal_bin(path)
+                else parse_goal_text(path)
+            )
+            if nodes_df.height:
+                node_frames.append(nodes_df)
+            if edges_df.height:
+                edge_frames.append(edges_df)
 
-        with (
-            common.StreamingParquetWriter(
-                nodes_path, reader.NODES_SCHEMA
-            ) as node_writer,
-            common.StreamingParquetWriter(
-                edges_path, reader.EDGES_SCHEMA
-            ) as edge_writer,
-        ):
-            for path in sorted(artifact.paths):
-                stream = (
-                    native.open_goal_bin_stream(str(path))
-                    if _is_goal_bin(path)
-                    else native.open_goal_text_stream(str(path))
-                )
-                for chunk in stream:
-                    nodes_df, edges_df = common.chunk_to_graph_frames(
-                        chunk, reader.NODES_SCHEMA, reader.EDGES_SCHEMA
-                    )
-                    traffic_acc.update(nodes_df)
-                    node_writer.write_frame(nodes_df)
-                    edge_writer.write_frame(edges_df)
-
-        traffic = traffic_acc.finish(
-            reader.TRAFFIC_SCHEMA, min_world_size=artifact.world_size
+        nodes = (
+            pl.concat(node_frames, how="vertical")
+            if node_frames
+            else pl.DataFrame(schema=reader.NODES_SCHEMA)
         )
-        traffic_path = out_dir / "traffic.parquet"
-        traffic.write_parquet(traffic_path, compression="zstd")
-        return {
-            "nodes": nodes_path,
-            "edges": edges_path,
-            "traffic": traffic_path,
-        }
+        edges = (
+            pl.concat(edge_frames, how="vertical")
+            if edge_frames
+            else pl.DataFrame(schema=reader.EDGES_SCHEMA)
+        )
+        traffic = _p2p_traffic(nodes)
+        return common.write_tables(
+            out_dir,
+            {
+                "nodes": nodes,
+                "edges": edges,
+                "traffic": traffic,
+            },
+        )

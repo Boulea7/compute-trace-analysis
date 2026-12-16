@@ -11,21 +11,6 @@ from cta import diagnosis
 from cta import gating
 from cta.analysis import alignment
 from cta.analysis import dag
-from cta.export import latex
-from cta.viz.backends import plotly as plotly_backend
-
-
-def test_tex_escape_covers_math_and_group_delimiters() -> None:
-    escaped = latex._tex_escape("vector<int{}>$^~")
-    assert "\\{" in escaped and "\\}" in escaped and "\\$" in escaped
-    assert "\\textasciicircum{}" in escaped
-    assert "\\textasciitilde{}" in escaped
-    assert latex._tex_escape("\\") == "\\textbackslash{}"
-
-
-def test_rgba_passes_named_colors_through() -> None:
-    assert plotly_backend._rgba("orange", 0.5) == "orange"
-    assert plotly_backend._rgba("#ff0000", 0.5) == "rgba(255,0,0,0.5)"
 
 
 def test_gate_direction_detection() -> None:

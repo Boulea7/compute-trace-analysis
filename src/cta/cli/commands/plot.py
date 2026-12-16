@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import pathlib
 from typing import Annotated, TYPE_CHECKING
-import warnings
 
 from rich import table
 import typer
@@ -36,27 +35,6 @@ def _parse_options(pairs: list[str] | None) -> dict[str, str]:
             )
         options[key.strip()] = value
     return options
-
-
-def _report_warnings(captured: list[warnings.WarningMessage]) -> None:
-    """Prints the plot-suitability warnings and passes the others on.
-
-    Args:
-        captured: Warnings recorded while one plot was drawn.
-    """
-    from cta.viz import suitability
-
-    printed: set[str] = set()
-    for item in captured:
-        if issubclass(item.category, suitability.SuitabilityWarning):
-            message = str(item.message)
-            if message not in printed:
-                printed.add(message)
-                output.print_warning(message)
-        else:
-            warnings.warn_explicit(
-                item.message, item.category, item.filename, item.lineno
-            )
 
 
 def _print_kinds() -> None:
@@ -160,61 +138,12 @@ def plot_command(
             help="YAML file of plot specs (a list, or a `plots:` list).",
         ),
     ] = None,
-    sql: Annotated[
-        str | None,
-        typer.Option(
-            "--sql",
-            help=(
-                "DuckDB SQL over the named tables (see --list-sources); drawn "
-                "with --mark/--x/--y/--color/--facet."
-            ),
-        ),
-    ] = None,
-    source: Annotated[
-        str | None,
-        typer.Option(
-            "--source",
-            help=(
-                "Raw table (kernels, steps, ...) or "
-                "report:<aspect>[.<table>] for a custom plot."
-            ),
-        ),
-    ] = None,
-    mark: Annotated[
-        str | None,
-        typer.Option(
-            "--mark",
-            help=(
-                "Custom plot mark: line, step, bar, barh, scatter, box, hist, "
-                "heatmap."
-            ),
-        ),
-    ] = None,
-    x: Annotated[
-        str | None, typer.Option("--x", help="Custom plot: column on x.")
-    ] = None,
-    y: Annotated[
-        str | None, typer.Option("--y", help="Custom plot: column on y.")
-    ] = None,
-    color: Annotated[
-        str | None,
-        typer.Option(
-            "--color", help="Custom plot: column that splits coloured series."
-        ),
-    ] = None,
-    facet: Annotated[
-        str | None,
-        typer.Option("--facet", help="Custom plot: column that splits panels."),
-    ] = None,
     opt: Annotated[
         list[str] | None,
         typer.Option(
             "--opt",
             "-O",
-            help=(
-                "Plot option key=value, repeatable (e.g. -O top_k=20 "
-                "-O steps=2:10 -O where=\"category='comm'\")."
-            ),
+            help="Plot option key=value, repeatable (e.g. -O top_k=20).",
         ),
     ] = None,
     out_dir: Annotated[
@@ -228,54 +157,9 @@ def plot_command(
         typer.Option(
             "--format",
             "-f",
-            help=(
-                "Figure file extension: pdf, svg, png (static) or html (one "
-                "interactive file per plot)."
-            ),
+            help="Static figure file extension: pdf, svg, or png.",
         ),
     ] = "pdf",
-    html: Annotated[
-        pathlib.Path | None,
-        typer.Option(
-            "--html",
-            help=(
-                "Write ONE interactive dashboard (tabs, group/rank/step "
-                "filters) to this file; needs the viz extra."
-            ),
-        ),
-    ] = None,
-    serve: Annotated[
-        bool,
-        typer.Option(
-            "--serve",
-            help=(
-                "Open the dashboard LIVE on a local server: every filter "
-                "(group, rank, GPU device, step range) recomputes the "
-                "analysis. Ctrl-C stops it."
-            ),
-        ),
-    ] = False,
-    port: Annotated[
-        int,
-        typer.Option("--port", help="Port for --serve (0 = pick a free one)."),
-    ] = 0,
-    no_open: Annotated[
-        bool,
-        typer.Option(
-            "--no-open",
-            help="With --serve, print the URL instead of opening a browser.",
-        ),
-    ] = False,
-    cdn: Annotated[
-        bool,
-        typer.Option(
-            "--cdn",
-            help=(
-                "Dashboard/HTML loads plotly.js from a CDN instead of "
-                "embedding it (smaller file, needs internet)."
-            ),
-        ),
-    ] = False,
     history: Annotated[
         str | None,
         typer.Option(
@@ -339,26 +223,6 @@ def plot_command(
     cache_dir: Annotated[
         pathlib.Path, typer.Option("--cache-dir")
     ] = pathlib.Path(".cta_cache"),
-    pick_step: Annotated[
-        str | None,
-        typer.Option(
-            "--pick-step",
-            help=(
-                "Link the charts on one step, IDX or IDX@RANK: every chart "
-                "with a time axis zooms to it."
-            ),
-        ),
-    ] = None,
-    pick_family: Annotated[
-        str | None,
-        typer.Option(
-            "--pick-family",
-            help=(
-                "Link the charts on one kernel family: the other families "
-                "are dimmed in every chart that tags them."
-            ),
-        ),
-    ] = None,
     list_kinds: Annotated[
         bool,
         typer.Option(
@@ -369,27 +233,13 @@ def plot_command(
             ),
         ),
     ] = False,
-    list_sources: Annotated[
-        bool,
-        typer.Option(
-            "--list-sources",
-            help=(
-                "List the tables (and columns) usable in --sql/--source for "
-                "these traces, then exit."
-            ),
-        ),
-    ] = False,
 ) -> None:
-    """Renders plots.
-
-    Output is static PDF, SVG or PNG, one interactive HTML file per plot, or
-    one interactive dashboard (`--html`).
-    """
+    """Renders static Matplotlib plots (PDF, SVG, or PNG)."""
     from cta import api
     from cta import engine
     from cta.ingest import manifest as ingest_manifest
     from cta.viz import context
-    from cta.viz import linking
+    from cta.viz import plots
     from cta.viz import registry as viz_registry
     from cta.viz import spec as viz_spec
 
@@ -426,25 +276,8 @@ def plot_command(
                 "Provide at least one trace path/directory, --manifest, or "
                 "--history GLOB."
             )
-        selection = linking.Selection(
-            step=linking.parse_step(pick_step) if pick_step else None,
-            family=pick_family or None,
-        )
-        ctx = context.DataContext(report, history=history, selection=selection)
-        if selection.step is not None:
-            if report is None:
-                raise typer.BadParameter(
-                    "--pick-step needs traces or --manifest"
-                )
-            linking.check(ctx, selection)
-        if list_sources:
-            for name, columns in ctx.describe().items():
-                output.console.print(
-                    f"[bold]{name}[/bold]: {', '.join(columns)}"
-                )
-            return
+        ctx = context.DataContext(report, history=history)
 
-        # Options given once for every plot: the shortcut flags, then --opt.
         shortcut_options = {
             "metric": metric,
             "theme": theme,
@@ -461,34 +294,8 @@ def plot_command(
             shared_options.setdefault("history", history)
 
         specs: list[viz_spec.PlotSpec] = []
-        has_picked_plots = any(
-            value is not None
-            for value in (spec, kind, sql, source, mark, x, y, color, facet)
-        ) or bool(manifest_plots)
         if spec is not None:
             specs += viz_spec.load_specs(spec)
-        has_custom_plot = any(
-            value is not None
-            for value in (sql, source, mark, x, y, color, facet)
-        )
-        if has_custom_plot:
-            custom_fields = {
-                "sql": sql,
-                "source": source,
-                "mark": mark or "line",
-                "x": x,
-                "y": y,
-                "color": color,
-                "facet": facet,
-            }
-            custom_options = {
-                key: value
-                for key, value in custom_fields.items()
-                if value is not None
-            }
-            specs.append(
-                viz_spec.PlotSpec("custom", custom_options, name="custom")
-            )
         kinds = [
             name.strip() for name in (kind or "").split(",") if name.strip()
         ]
@@ -519,59 +326,6 @@ def plot_command(
             _with_shared_options(plot_spec, shared_options)
             for plot_spec in specs
         ]
-        # Without an explicit choice, None makes the dashboard draw its
-        # default plots for the data.
-        dashboard_specs = specs if has_picked_plots and specs else None
-        page_title = title or "CTA report"
-
-        if serve:
-            from cta.viz import server
-
-            if report is None:
-                raise ValueError("--serve needs traces or --manifest")
-
-            def announce_url(url: str) -> None:
-                output.console.print(
-                    f"[green]✓ Live dashboard:[/green] {url}  (Ctrl-C to stop)"
-                )
-
-            server.serve(
-                report,
-                dashboard_specs,
-                port=port,
-                title=page_title,
-                theme=shared_options.get("theme", "light"),
-                palette=shared_options.get("palette"),
-                selection=selection,
-                open_browser=not no_open,
-                on_ready=announce_url,
-            )
-            return
-
-        if html is not None:
-            from cta.viz import dashboard
-
-            result = dashboard.build_dashboard(
-                ctx,
-                dashboard_specs,
-                html,
-                title=page_title,
-                cdn=cdn,
-                theme=shared_options.get("theme", "light"),
-                palette=shared_options.get("palette"),
-            )
-            output.console.print(
-                f"[green]✓ Dashboard:[/green] {result.path} "
-                f"({len(result.drawn)} plots)"
-            )
-            for kind_name, reason in result.skipped.items():
-                output.console.print(
-                    f"[dim]  skipped {kind_name}: {reason}[/dim]"
-                )
-            return
-
-        from cta.viz import dashboard
-        from cta.viz import plots
 
         is_explicit = bool(specs)
         if specs:
@@ -579,7 +333,7 @@ def plot_command(
         elif is_all_requested:
             specs_to_draw = [
                 _with_shared_options(plot_spec, shared_options)
-                for plot_spec in dashboard.default_specs(ctx)
+                for plot_spec in plots.default_specs(ctx)
             ]
         else:
             specs_to_draw = []
@@ -588,12 +342,9 @@ def plot_command(
         for plot_spec in specs_to_draw:
             figure_path = out_dir / f"{plot_spec.stem}.{extension}"
             try:
-                with warnings.catch_warnings(record=True) as captured:
-                    warnings.simplefilter("always")
-                    plots.render_spec(
-                        ctx, plot_spec, figure_path, style=style, dpi=dpi
-                    )
-                _report_warnings(captured)
+                plots.render_spec(
+                    ctx, plot_spec, figure_path, style=style, dpi=dpi
+                )
             except viz_registry.NotApplicableError as exc:
                 if is_explicit:
                     raise

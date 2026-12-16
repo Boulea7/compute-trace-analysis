@@ -8,7 +8,7 @@ from typing import Protocol
 
 import numpy as np
 
-from cta import _native as native
+from cta._fast import analysis as fast_analysis
 
 
 class _NameLookup(Protocol):
@@ -25,6 +25,8 @@ class CodedNames:
     ``names`` are the distinct strings; range ``i`` is called
     ``names[codes[i]]``.
     """
+
+    __slots__ = ("names", "codes")
 
     def __init__(self, names: Sequence[str], codes: np.ndarray) -> None:
         """Holds the distinct names and the name code of each range."""
@@ -216,7 +218,7 @@ def _link_parents(starts: np.ndarray, ends: np.ndarray) -> np.ndarray:
         The index of the latest earlier range that has not ended by a
         range's start, or -1 for a range with none.
     """
-    return native.nesting_parents(
+    return fast_analysis.nesting_parents(
         np.ascontiguousarray(starts, dtype=np.int64),
         np.ascontiguousarray(ends, dtype=np.int64),
     )
@@ -235,10 +237,14 @@ def build_thread_ranges(rows: list[tuple[int, int, int]]) -> ThreadRanges:
     Returns:
         The thread's ranges.
     """
+    if not rows:
+        empty = np.empty(0, dtype=np.int64)
+        return ThreadRanges(empty, empty, empty, empty)
     rows.sort(key=lambda row: (row[0], -row[1]))
-    starts = np.array([row[0] for row in rows], dtype=np.int64)
-    ends = np.array([row[1] for row in rows], dtype=np.int64)
-    gids = np.array([row[2] for row in rows], dtype=np.int64)
+    arr = np.asarray(rows, dtype=np.int64)
+    starts = np.ascontiguousarray(arr[:, 0])
+    ends = np.ascontiguousarray(arr[:, 1])
+    gids = np.ascontiguousarray(arr[:, 2])
     return ThreadRanges(starts, ends, gids, _link_parents(starts, ends))
 
 
@@ -291,12 +297,21 @@ def innermost_range(
     safe_latest = np.where(has_latest, latest, 0)
     is_inside = has_latest & (query_ns <= thread_ranges.ends[safe_latest])
     range_ids[is_inside] = thread_ranges.range_ids[latest[is_inside]]
-    for i in np.flatnonzero(has_latest & ~is_inside):
-        ancestor = int(thread_ranges.parent[latest[i]])
-        while ancestor >= 0 and query_ns[i] > thread_ranges.ends[ancestor]:
-            ancestor = int(thread_ranges.parent[ancestor])
-        if ancestor >= 0:
-            range_ids[i] = thread_ranges.range_ids[ancestor]
+    miss_mask = has_latest & ~is_inside
+    if np.issubdtype(query_ns.dtype, np.floating):
+        miss_mask &= ~np.isnan(query_ns)
+    miss = np.flatnonzero(miss_mask)
+    if len(miss):
+        miss_query_i64 = np.ascontiguousarray(query_ns[miss], dtype=np.int64)
+        fast_analysis.innermost_range_walk(
+            thread_ranges.parent,
+            thread_ranges.ends,
+            thread_ranges.range_ids,
+            miss_query_i64,
+            latest,
+            miss,
+            range_ids,
+        )
     return range_ids
 
 

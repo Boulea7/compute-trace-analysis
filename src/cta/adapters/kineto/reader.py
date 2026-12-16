@@ -14,10 +14,10 @@ from typing import Any
 import numpy as np
 import polars as pl
 
-from cta import _native as native
 from cta import models
 from cta import plugins
 from cta import table_schemas
+from cta._fast import kineto as fast_kineto
 from cta.adapters import common
 from cta.adapters import runtime_calls
 from cta.analysis import alignment
@@ -84,7 +84,7 @@ class KinetoAdapter:
         runtime_totals: dict[str, list[int]] = {}
 
         for shard_index, path in enumerate(sorted(artifact.paths)):
-            columns = native.read_kineto(str(path))
+            columns = fast_kineto.read_kineto(str(path))
             rank = _shard_rank(columns, path, shard_index)
             shard_kernels, shard_steps, shard_ops, shard_calls = _ingest_shard(
                 columns, rank, runtime_totals

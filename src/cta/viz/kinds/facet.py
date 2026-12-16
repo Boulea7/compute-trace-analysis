@@ -129,5 +129,4 @@ def facet(ctx: context.DataContext, options: dict[str, Any]) -> ir.Chart:
         panels,
         max_cols=max(1, options["columns"]),
         notes="; ".join(skipped),
-        meta=chart_helpers.SKIP_SUITABILITY,
     )

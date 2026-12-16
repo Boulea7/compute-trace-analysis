@@ -354,5 +354,4 @@ def idle_gaps(ctx: context.DataContext, options: dict[str, Any]) -> ir.Chart:
         ],
         max_cols=2,
         notes="Share of the active span spent idle: " + "; ".join(notes),
-        meta={"skip_suitability": True},
     )

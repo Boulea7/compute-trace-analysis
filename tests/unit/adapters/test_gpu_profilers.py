@@ -16,9 +16,9 @@ import pytest
 import cta
 from cta import models
 from cta.analysis import intervals
-from cta.synth import kineto
-from cta.synth import ncu
-from cta.synth import nsys
+from tests._fixtures import kineto
+from tests._fixtures import ncu
+from tests._fixtures import nsys
 
 
 def _summary_by_metric(

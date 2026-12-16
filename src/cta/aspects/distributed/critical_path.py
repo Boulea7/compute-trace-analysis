@@ -3,15 +3,11 @@
 from __future__ import annotations
 
 import pathlib
-from typing import Any
-
-import polars as pl
 
 from cta import models
 from cta import plugins
 from cta.analysis import dag
 from cta.analysis import stats
-from cta.analysis import streaming
 from cta.aspects.distributed import graph_tables
 
 
@@ -53,8 +49,6 @@ class CriticalPathAspect(plugins.Aspect):
         labels = [group.label for group in groups]
         trials: list[dict[str, list[float]]] = []
         scalars: dict[str, dict[str, float]] = {}
-        details: dict[str, pl.DataFrame] = {}
-        prov_rows: list[dict[str, Any]] = []
 
         for group in groups:
             metric_values: dict[str, list[float]] = {
@@ -68,105 +62,30 @@ class CriticalPathAspect(plugins.Aspect):
                 "mean_slack_us": [],
                 "zero_slack_pct": [],
             }
-            for trial_idx, (trial, table_paths) in enumerate(
-                zip(group.trials, tables[group.group_id], strict=True)
-            ):
-                artifact = streaming.pick_graph_artifact(trial)
-                tier = (
-                    streaming.resolve_streaming_tier(artifact, config)
-                    if artifact is not None
-                    else "off"
+            for table_paths in tables[group.group_id]:
+                nodes, edges, _ = graph_tables.read_graph_tables(table_paths)
+                dag_stats = dag.solve_distributed_dag(nodes, edges)
+                metric_values["critical_path_us"].append(
+                    dag_stats.critical_path_ns / 1e3
                 )
-                has_parquet = any(
-                    f"{fmt}.nodes" in table_paths
-                    for fmt in graph_tables.FORMATS
+                metric_values["cp_compute_us"].append(
+                    dag_stats.cp_compute_ns / 1e3
                 )
-                use_stream = artifact is not None and (
-                    tier != "off" or not has_parquet
+                metric_values["cp_exposed_comm_us"].append(
+                    dag_stats.cp_exposed_comm_ns / 1e3
                 )
-                if use_stream and artifact is not None:
-                    gc_path = table_paths.get(
-                        f"{artifact.format}.graph_cache"
-                    ) or table_paths.get("graph_cache")
-                    res = streaming.solve_artifact_with_config(
-                        artifact, config, cache_path=gc_path
-                    )
-                    prov_rows.append(
-                        streaming.provenance_row(
-                            group.label, trial_idx, res.provenance
-                        )
-                    )
-                    if (
-                        config.extract_critical_path_ops
-                        and not res.critical_path_ops.is_empty()
-                    ):
-                        key = (
-                            "critical_path_ops"
-                            if len(groups) == 1
-                            else f"critical_path_ops_{group.label}"
-                        )
-                        details[key] = res.critical_path_ops
-                    if (
-                        config.delay_attribution
-                        and not res.root_cause_delays.is_empty()
-                    ):
-                        key = (
-                            "root_cause_delays"
-                            if len(groups) == 1
-                            else f"root_cause_delays_{group.label}"
-                        )
-                        details[key] = res.root_cause_delays
-                    metric_values["critical_path_us"].append(
-                        res.critical_path_ns / 1e3
-                    )
-                    metric_values["cp_compute_us"].append(
-                        res.cp_compute_ns / 1e3
-                    )
-                    metric_values["cp_exposed_comm_us"].append(
-                        res.cp_exposed_comm_ns / 1e3
-                    )
-                    metric_values["cp_comm_mb"].append(res.cp_comm_bytes / 1e6)
-                    metric_values["dag_depth"].append(float(res.dag_depth))
-                    metric_values["num_nodes"].append(float(res.num_nodes))
-                    metric_values["num_edges"].append(float(res.num_edges))
-                    metric_values["mean_slack_us"].append(
-                        res.mean_slack_ns / 1e3
-                    )
-                    metric_values["zero_slack_pct"].append(
-                        res.zero_slack_ratio * 100.0
-                    )
-                else:
-                    nodes, edges, _ = graph_tables.read_graph_tables(
-                        table_paths
-                    )
-                    dag_stats = dag.solve_distributed_dag(nodes, edges)
-                    metric_values["critical_path_us"].append(
-                        dag_stats.critical_path_ns / 1e3
-                    )
-                    metric_values["cp_compute_us"].append(
-                        dag_stats.cp_compute_ns / 1e3
-                    )
-                    metric_values["cp_exposed_comm_us"].append(
-                        dag_stats.cp_exposed_comm_ns / 1e3
-                    )
-                    metric_values["cp_comm_mb"].append(
-                        dag_stats.cp_comm_bytes / 1e6
-                    )
-                    metric_values["dag_depth"].append(
-                        float(dag_stats.dag_depth)
-                    )
-                    metric_values["num_nodes"].append(
-                        float(dag_stats.num_nodes)
-                    )
-                    metric_values["num_edges"].append(
-                        float(dag_stats.num_edges)
-                    )
-                    metric_values["mean_slack_us"].append(
-                        dag_stats.mean_slack_ns / 1e3
-                    )
-                    metric_values["zero_slack_pct"].append(
-                        dag_stats.zero_slack_ratio * 100.0
-                    )
+                metric_values["cp_comm_mb"].append(
+                    dag_stats.cp_comm_bytes / 1e6
+                )
+                metric_values["dag_depth"].append(float(dag_stats.dag_depth))
+                metric_values["num_nodes"].append(float(dag_stats.num_nodes))
+                metric_values["num_edges"].append(float(dag_stats.num_edges))
+                metric_values["mean_slack_us"].append(
+                    dag_stats.mean_slack_ns / 1e3
+                )
+                metric_values["zero_slack_pct"].append(
+                    dag_stats.zero_slack_ratio * 100.0
+                )
             trials.append(metric_values)
             compute_us = sum(metric_values["cp_compute_us"])
             exposed_comm_us = sum(metric_values["cp_exposed_comm_us"])
@@ -175,9 +94,6 @@ class CriticalPathAspect(plugins.Aspect):
                 "share_Compute": compute_us / cp_total_us,
                 "share_Exposed-Comm": exposed_comm_us / cp_total_us,
             }
-
-        if prov_rows:
-            details["provenance"] = pl.DataFrame(prov_rows)
 
         summary = stats.compare_scalar_metrics(
             [
@@ -199,6 +115,5 @@ class CriticalPathAspect(plugins.Aspect):
             name=self.name,
             title=self.title,
             summary=summary,
-            details=details,
             scalars=scalars,
         )

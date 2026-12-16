@@ -1,1 +1,1 @@
-"""Renderers that draw a backend-neutral chart with Matplotlib or Plotly."""
+"""Renderer that draws charts with Matplotlib."""

@@ -24,7 +24,6 @@ WRITERS: plugins.Registry[Writer] = plugins.Registry(
     "export format",
     (
         "cta.export.markdown",
-        "cta.export.latex",
         "cta.export.serialize",
         "cta.export.figures",
     ),

@@ -224,7 +224,6 @@ def memcpy_sizes(ctx: context.DataContext, options: dict[str, Any]) -> ir.Chart:
             ylabel="bytes moved" if options["weight"] == "bytes" else "calls",
             xscale="log",
         ),
-        meta={"skip_suitability": True},
     )
 
 

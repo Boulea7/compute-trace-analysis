@@ -70,8 +70,19 @@ class Registry(Mapping[str, T]):
             return
         # Set first: the imported modules register into this registry.
         self._loaded = True
-        for module in self._builtins:
-            importlib.import_module(module)
+        pre_existing = list(self._items.items())
+        self._items.clear()
+        for module_name in self._builtins:
+            before = len(self._items)
+            mod = importlib.import_module(module_name)
+            if len(self._items) == before:
+                # Module was already imported (or mid-import); place its
+                # plugins in their canonical built-in position.
+                for name, item in pre_existing:
+                    if getattr(item, "__module__", None) == mod.__name__:
+                        self._items[name] = item
+        for name, item in pre_existing:
+            self._items.setdefault(name, item)
         load_entry_points()
 
     def register(
@@ -84,7 +95,12 @@ class Registry(Mapping[str, T]):
             item: The plugin.
             aliases: Other names that resolve to ``name``.
         """
-        self.load()
+        if not self._loaded:
+            self._items[name] = item
+            for alias in aliases:
+                self._aliases[alias] = name
+            self.load()
+            return
         self._items[name] = item
         for alias in aliases:
             self._aliases[alias] = name
@@ -247,12 +263,9 @@ ASPECTS: Registry[Aspect] = Registry(
         "cta.aspects.distributed.rank_skew",
         "cta.aspects.distributed.traffic",
         "cta.aspects.distributed.equivalence",
-        "cta.aspects.distributed.simulation",
         "cta.aspects.edge.layer_fusion",
         "cta.aspects.edge.energy",
-        "cta.aspects.hta",
         "cta.aspects.network",
-        "cta.aspects.whatif",
     ),
 )
 

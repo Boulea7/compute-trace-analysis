@@ -1,7 +1,6 @@
-"""Visualisation: plot kinds over report tables and raw trace tables.
+"""Visualisation: static Matplotlib plot kinds over report and trace tables.
 
-Plots render as static (Matplotlib) or interactive (Plotly) output. Importing
-this package does not import Matplotlib or Plotly; they load when a plot is
+Importing this package does not import Matplotlib; it loads when a plot is
 drawn.
 """
 

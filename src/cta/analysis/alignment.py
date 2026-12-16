@@ -8,6 +8,7 @@ to a canonical name and a coarse op family so they can be compared.
 from __future__ import annotations
 
 from collections.abc import Iterable
+import functools
 import re
 import shutil
 import subprocess
@@ -64,6 +65,7 @@ def demangle_unique(names: Iterable[str]) -> dict[str, str]:
     return demangled_by_name
 
 
+@functools.lru_cache(maxsize=8192)
 def normalize_signature(name: str) -> str:
     """Reduces a demangled kernel signature to its bare qualified name.
 

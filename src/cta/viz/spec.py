@@ -31,22 +31,24 @@ class PlotSpec:
         """Builds a spec from one YAML entry and validates its options.
 
         Args:
-            raw: A mapping with ``kind`` (default ``"custom"``), an optional
-                ``name`` and the kind's options as the other keys.
+            raw: A mapping with ``kind``, an optional ``name`` and the kind's
+                options as the other keys.
 
         Returns:
             The plot spec.
 
         Raises:
-            ValueError: If ``raw`` is not a mapping, the kind is unknown or an
-                option is invalid.
+            ValueError: If ``raw`` is not a mapping, lacks ``kind``, the kind
+                is unknown or an option is invalid.
         """
         if not isinstance(raw, Mapping):
             raise ValueError(
                 f"A plot spec must be a mapping, got {type(raw).__name__}"
             )
         body = dict(raw)
-        kind = str(body.pop("kind", "custom"))
+        if "kind" not in body or not body["kind"]:
+            raise ValueError("A plot spec must specify 'kind'")
+        kind = str(body.pop("kind"))
         name = body.pop("name", None)
         spec = cls(kind=kind, options=body, name=str(name) if name else None)
         # Validate now, not at render time.

@@ -7,10 +7,10 @@ information (``--exportLayerInfo``).
 
 from __future__ import annotations
 
-import json
 import pathlib
 from typing import Any
 
+import orjson
 import polars as pl
 
 from cta import models
@@ -140,7 +140,7 @@ class TrtTimingAdapter:
         step_id = 0
 
         for path in sorted(artifact.paths):
-            records = json.loads(path.read_text(encoding="utf-8"))
+            records = orjson.loads(path.read_bytes())
             if not isinstance(records, list):
                 continue
             for record in records:
@@ -281,7 +281,7 @@ class TrtLayerProfileAdapter:
         """
         layer_rows: list[dict[str, object]] = []
         for path in sorted(artifact.paths):
-            records = json.loads(path.read_text(encoding="utf-8"))
+            records = orjson.loads(path.read_bytes())
             if not isinstance(records, list):
                 continue
             for record in records:
@@ -405,7 +405,7 @@ class TrtEngineInfoAdapter:
         """
         layer_rows: list[dict[str, object]] = []
         for path in sorted(artifact.paths):
-            engine_info = json.loads(path.read_text(encoding="utf-8"))
+            engine_info = orjson.loads(path.read_bytes())
             layer_entries = (
                 engine_info.get("Layers", [])
                 if isinstance(engine_info, dict)

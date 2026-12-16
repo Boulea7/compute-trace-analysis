@@ -259,7 +259,3 @@ TIMED_SOURCES = (
     "network_ops",
     "jtop",
 )
-
-
-# Chart ``meta`` that turns off the suitability checks for the chart.
-SKIP_SUITABILITY = {"skip_suitability": True}

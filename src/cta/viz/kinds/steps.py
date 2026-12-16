@@ -141,7 +141,7 @@ def _step_series_traces(
         series_steps: Steps of one trial and rank, in time order.
         name: Series name shown in the legend.
         color_index: Colour of the group.
-        meta: Dashboard filter keys (label, rank, trial).
+        meta: Trace metadata keys (label, rank, trial).
         options: Resolved options of `step_trace`.
         has_rolling_legend: Whether the rolling median gets a legend entry.
 

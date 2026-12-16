@@ -1,9 +1,9 @@
 """End-to-end tests for plotting, exports and the CLI workflow.
 
-Covers every plot kind and output format, multi-trial TOML manifests with
-statistics and LaTeX output, the full `synth`/`inspect`/`compare`/
-`verify-equivalence`/`plot`/`cache` CLI workflow, the quickstart scripts,
-less common input formats, and single-trace analysis and plots.
+Covers static Matplotlib plot kinds and output formats, multi-trial TOML
+manifests with statistics, the full ``inspect``/``compare``/
+``verify-equivalence``/``plot``/``cache`` CLI workflow, the quickstart
+scripts, less common input formats, and single-trace analysis and plots.
 """
 
 from __future__ import annotations
@@ -17,12 +17,77 @@ from typer import testing
 import cta
 from cta.cli import app as cli_app
 from cta.ingest import manifest
-from cta.synth import chakra
-from cta.synth import kineto
-from cta.synth import ncu
-from cta.synth import trtexec
+from tests._fixtures import chakra
+from tests._fixtures import goal
+from tests._fixtures import jtop
+from tests._fixtures import kineto
+from tests._fixtures import ncu
+from tests._fixtures import nsys
+from tests._fixtures import trtexec
 
 cli_runner = testing.CliRunner()
+
+
+def _populate_demo(demo_dir: pathlib.Path) -> pathlib.Path:
+    """Builds a self-contained demo tree of synthetic traces for CLI tests."""
+    for name, compute_ms, power_mw, precision, fused in (
+        ("gpu_bundle_fp16", 3.2, 22_000.0, "FP16", False),
+        ("gpu_bundle_int8", 1.3, 14_000.0, "INT8", True),
+    ):
+        bdir = demo_dir / name
+        nsys.write_sqlite(
+            bdir / "profile.sqlite", gemm_us=int(compute_ms * 300), comm_us=240
+        )
+        trtexec.write_timing(
+            bdir / "times.json", queries=40, compute_ms=compute_ms
+        )
+        trtexec.write_layers(
+            bdir / "profile.json",
+            bdir / "engine.json",
+            fused=fused,
+            precision=precision,
+        )
+        jtop.write_trace(bdir / "jtop.json", duration_s=4, power_mw=power_mw)
+
+    chakra.write_run(
+        demo_dir / "chakra_ring",
+        world_size=4,
+        compute_us=800,
+        allreduce_bytes=400_000,
+    )
+    chakra.write_run(
+        demo_dir / "chakra_skewed",
+        world_size=4,
+        compute_us=800,
+        allreduce_bytes=800_000,
+        straggler_rank=1,
+        straggler_factor=1.8,
+    )
+    ring_goal = goal.write_allreduce(
+        demo_dir / "goal" / "ring.goal",
+        world_size=4,
+        compute_ns=800_000,
+        allreduce_bytes=400_000,
+        algorithm="ring",
+    )
+    goal.compile_to_bin(ring_goal, demo_dir / "goal" / "ring.bin")
+    ncu.write_csv(demo_dir / "ncu" / "baseline.csv", sm_pct=34.0, dram_pct=85.0)
+    ncu.write_csv(
+        demo_dir / "ncu" / "optimized.csv",
+        gemm_dur_ns=250_000.0,
+        sm_pct=82.0,
+        dram_pct=36.0,
+        flops=4e10,
+        dram_bytes=5e8,
+    )
+    (demo_dir / "sweep.yaml").write_text(
+        "groups:\n"
+        "  - {id: fp16, label: FP16, path: gpu_bundle_fp16}\n"
+        "  - {id: int8, label: INT8, path: gpu_bundle_int8}\n"
+        "config:\n"
+        "  warmup_steps: 2\n"
+    )
+    return demo_dir
 
 
 def test_all_six_plot_kinds_and_formats(tmp_path: pathlib.Path) -> None:
@@ -123,7 +188,7 @@ def test_all_six_plot_kinds_and_formats(tmp_path: pathlib.Path) -> None:
         roofline_report.plot(kind="nonexistent_kind")
 
 
-def test_multitrial_toml_manifest_stats_and_pandas_latex(
+def test_multitrial_toml_manifest_stats_and_pandas(
     tmp_path: pathlib.Path,
 ) -> None:
     # 4 trials per group exercise Welch's t-test, the Mann-Whitney U test,
@@ -173,22 +238,14 @@ trials = ["cand_0.json", "cand_1.json", "cand_2.json", "cand_3.json"]
     pandas_summary = report.to_pandas("latency")
     assert len(pandas_summary) == summary.height
 
-    tex = report.to_latex(tmp_path / "out.tex")
-    assert "\\toprule" in tex and "\\bottomrule" in tex
-
 
 def test_cli_end_to_end_workflow(tmp_path: pathlib.Path) -> None:
-    demo_dir = tmp_path / "demo"
+    demo_dir = _populate_demo(tmp_path / "demo")
     cache_dir = tmp_path / "cli_cache"
     export_dir = tmp_path / "exports"
     plot_dir = tmp_path / "plots"
 
-    # 1. cta synth
-    synth_result = cli_runner.invoke(cli_app.app, ["synth", str(demo_dir)])
-    assert synth_result.exit_code == 0, synth_result.output
-    assert (demo_dir / "sweep.yaml").exists()
-
-    # 2. cta inspect
+    # 1. cta inspect
     inspect_result = cli_runner.invoke(
         cli_app.app,
         [
@@ -202,7 +259,7 @@ def test_cli_end_to_end_workflow(tmp_path: pathlib.Path) -> None:
     assert "nsys" in inspect_result.output
     assert "trtexec_timing" in inspect_result.output
 
-    # 3. cta compare --manifest + bundle export
+    # 2. cta compare --manifest + bundle export
     compare_result = cli_runner.invoke(
         cli_app.app,
         [
@@ -212,13 +269,12 @@ def test_cli_end_to_end_workflow(tmp_path: pathlib.Path) -> None:
             "--out-dir",
             str(export_dir),
             "--export",
-            "markdown,latex,csv,json,pdf,svg",
+            "markdown,csv,json,pdf,svg",
         ],
     )
     assert compare_result.exit_code == 0, compare_result.output
     for file_name in (
         "report.md",
-        "report.tex",
         "report.json",
         "breakdown.pdf",
         "breakdown.svg",
@@ -304,18 +360,22 @@ def test_quickstarts_tall_ncu_legacy_nsys_and_bundle_equivalence(
 ) -> None:
     import sqlite3
 
-    from cta.synth import goal
-    from cta.synth import nsys
-
     cache_dir = tmp_path / "cache"
+    demo_dir = _populate_demo(tmp_path / "qs_demo")
 
     # 1. Run both quickstart scripts end to end.
     examples_dir = pathlib.Path(__file__).resolve().parents[2] / "examples"
-    for script, work_dir in (
-        ("quickstart_chakra_goal.py", "qs_cg"),
-        ("quickstart_gpu_bundle.py", "qs_gpu"),
-    ):
-        runpy.run_path(str(examples_dir / script))["main"](tmp_path / work_dir)
+    runpy.run_path(str(examples_dir / "quickstart_chakra_goal.py"))["main"](
+        demo_dir / "chakra_ring",
+        demo_dir / "chakra_skewed",
+        demo_dir / "goal" / "ring.bin",
+        tmp_path / "qs_cg",
+    )
+    runpy.run_path(str(examples_dir / "quickstart_gpu_bundle.py"))["main"](
+        demo_dir / "gpu_bundle_fp16",
+        demo_dir / "gpu_bundle_int8",
+        tmp_path / "qs_gpu",
+    )
     assert (tmp_path / "qs_cg" / "figures" / "breakdown.pdf").exists()
     assert (tmp_path / "qs_gpu" / "artifacts" / "tornado.pdf").exists()
 
@@ -393,11 +453,8 @@ def test_single_trace_analyze_and_single_trace_plots(
     tmp_path: pathlib.Path,
 ) -> None:
     cache_dir = tmp_path / "single_cache"
-    demo_dir = tmp_path / "demo_single"
+    demo_dir = _populate_demo(tmp_path / "demo_single")
     figure_dir = tmp_path / "sfigs"
-    assert (
-        cli_runner.invoke(cli_app.app, ["synth", str(demo_dir)]).exit_code == 0
-    )
 
     # 1. SDK single-trace analysis of a distributed Chakra-ET run, and plots.
     chakra_report = cta.analyze(
@@ -435,7 +492,7 @@ def test_single_trace_analyze_and_single_trace_plots(
             "--out-dir",
             str(analyze_dir),
             "--export",
-            "markdown,latex,csv,json,pdf",
+            "markdown,csv,json,pdf",
             "--cache-dir",
             str(cache_dir),
         ],
@@ -465,18 +522,15 @@ def test_single_trace_analyze_and_single_trace_plots(
     assert (plot_dir / "topk.svg").exists()
 
 
-def test_cli_plot_kinds_and_multibackend_rendering(
+def test_cli_plot_kinds_and_static_rendering(
     tmp_path: pathlib.Path,
 ) -> None:
-    demo_dir = tmp_path / "demo"
+    demo_dir = _populate_demo(tmp_path / "demo")
     cache_dir = tmp_path / "cli_cache"
     plot_dir = tmp_path / "plots"
 
-    synth_result = cli_runner.invoke(cli_app.app, ["synth", str(demo_dir)])
-    assert synth_result.exit_code == 0, synth_result.output
-
-    # Test violin across all 4 formats: pdf, png, svg, html
-    for fmt in ("pdf", "png", "svg", "html"):
+    # Test violin across all 3 static Matplotlib formats: pdf, png, svg
+    for fmt in ("pdf", "png", "svg"):
         res = cli_runner.invoke(
             cli_app.app,
             [
@@ -517,38 +571,3 @@ def test_cli_plot_kinds_and_multibackend_rendering(
             ],
         )
         assert res.exit_code == 0, res.output
-
-
-def test_cli_suitability_warnings(
-    tmp_path: pathlib.Path,
-) -> None:
-    demo_dir = tmp_path / "demo"
-    cache_dir = tmp_path / "cli_cache"
-    plot_dir = tmp_path / "plots"
-
-    synth_result = cli_runner.invoke(cli_app.app, ["synth", str(demo_dir)])
-    assert synth_result.exit_code == 0, synth_result.output
-
-    # Single-rank trace with multi-rank distribution (by=rank)
-    res = cli_runner.invoke(
-        cli_app.app,
-        [
-            "plot",
-            str(demo_dir / "gpu_bundle_fp16"),
-            "--kind",
-            "metric_dist",
-            "--opt",
-            "by=rank",
-            "--format",
-            "png",
-            "--out-dir",
-            str(plot_dir),
-            "--cache-dir",
-            str(cache_dir),
-        ],
-    )
-    # Must succeed (exit code 0) but surface warning on stderr / output
-    assert res.exit_code == 0, res.output
-    assert "warning:" in res.output
-    assert "Multi-rank distribution plot" in res.output
-    assert (plot_dir / "metric_dist.png").exists()

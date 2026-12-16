@@ -1,79 +1,65 @@
 """Quickstart: distributed Chakra-ET and GOAL schedule comparison.
 
-Builds a balanced and a straggler Chakra-ET run, checks that the balanced run
-matches its compiled GOAL ring schedule, compares the two runs, and writes the
-figures and LaTeX tables.
+Checks that a Chakra-ET run matches a compiled GOAL schedule, compares two
+distributed runs, prints the Markdown report, and writes PDF figures.
 """
 
 from __future__ import annotations
 
 import pathlib
-import tempfile
+import sys
 
 import cta
-from cta.synth import chakra
-from cta.synth import goal
 
 
-def main(work_dir: pathlib.Path | None = None) -> None:
-    """Runs the quickstart and prints the equivalence check and the report.
+def main(
+    baseline_chakra: pathlib.Path,
+    candidate_chakra: pathlib.Path,
+    goal_schedule: pathlib.Path,
+    out_dir: pathlib.Path,
+) -> None:
+    """Runs the distributed quickstart on the given trace paths.
 
     Args:
-        work_dir: Directory for the traces, cache and generated files; a
-            temporary directory (removed afterwards) when ``None``.
+        baseline_chakra: Directory or file of the baseline Chakra-ET run.
+        candidate_chakra: Directory or file of the candidate Chakra-ET run.
+        goal_schedule: GOAL ``.goal`` or ``.bin`` schedule to verify against
+            ``baseline_chakra``.
+        out_dir: Directory for the Parquet cache and generated figures.
     """
-    with tempfile.TemporaryDirectory() as tmp_dir:
-        root_dir = work_dir or pathlib.Path(tmp_dir)
-        cache_dir = root_dir / ".cta_cache"
+    cache_dir = out_dir / ".cta_cache"
+    verdict = cta.verify_chakra_goal_equivalence(
+        baseline_chakra,
+        goal_schedule,
+        collective_algorithm="ring",
+        cache_dir=cache_dir,
+    )
+    print(f"Chakra-ET <-> GOAL equivalent: {verdict.equivalent}")
+    print(verdict.checks)
 
-        balanced_dir = root_dir / "chakra_ring"
-        straggler_dir = root_dir / "chakra_straggler"
-        chakra.write_run(
-            balanced_dir, world_size=4, compute_us=800, allreduce_bytes=512_000
-        )
-        chakra.write_run(
-            straggler_dir,
-            world_size=4,
-            compute_us=800,
-            allreduce_bytes=512_000,
-            straggler_rank=1,
-            straggler_factor=1.75,
-        )
+    report = cta.compare(
+        baseline_chakra,
+        candidate_chakra,
+        labels=["Baseline", "Candidate"],
+        cache_dir=cache_dir,
+    )
+    print("\n" + report.to_markdown())
 
-        goal_text_path = goal.write_allreduce(
-            root_dir / "ring.goal",
-            world_size=4,
-            compute_ns=800_000,
-            allreduce_bytes=512_000,
-            algorithm="ring",
-        )
-        goal_bin_path = goal.compile_to_bin(
-            goal_text_path, root_dir / "ring.bin"
-        )
-
-        verdict = cta.verify_chakra_goal_equivalence(
-            balanced_dir,
-            goal_bin_path,
-            collective_algorithm="ring",
-            cache_dir=cache_dir,
-        )
-        print(f"Chakra-ET <-> GOAL (.bin) equivalent: {verdict.equivalent}")
-        print(verdict.checks)
-
-        report = cta.compare(
-            balanced_dir,
-            straggler_dir,
-            labels=["Balanced_4R", "Straggler_R1"],
-            cache_dir=cache_dir,
-        )
-        print("\n" + report.to_markdown())
-
-        figures_dir = root_dir / "figures"
-        for kind in ("breakdown", "skew", "traffic_delta"):
-            report.plot(kind=kind, path=figures_dir / f"{kind}.pdf")
-        report.to_latex(figures_dir / "distributed_tables.tex")
-        print(f"Generated LaTeX & vector PDF figures in {figures_dir}")
+    figures_dir = out_dir / "figures"
+    for kind in ("breakdown", "skew", "traffic_delta"):
+        report.plot(kind=kind, path=figures_dir / f"{kind}.pdf")
+    print(f"Generated vector PDF figures in {figures_dir}")
 
 
 if __name__ == "__main__":
-    main()
+    if len(sys.argv) != 5:
+        raise SystemExit(
+            "Usage: quickstart_chakra_goal.py "
+            "<baseline_chakra> <candidate_chakra> <goal_schedule> <out_dir>"
+        )
+    main(
+        pathlib.Path(sys.argv[1]),
+        pathlib.Path(sys.argv[2]),
+        pathlib.Path(sys.argv[3]),
+        pathlib.Path(sys.argv[4]),
+    )

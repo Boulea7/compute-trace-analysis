@@ -66,12 +66,6 @@ COMMON_OPTIONS: dict[str, Opt] = {
         "Only steps in [a:b) after warm-up slicing, e.g. 2:10 "
         "(raw-table plots).",
     ),
-    "where": Opt(
-        "str",
-        None,
-        "SQL predicate applied to the raw table, e.g. "
-        "\"category = 'comm' AND duration_ms > 0.1\".",
-    ),
 }
 
 Builder = Callable[["context.DataContext", dict[str, Any]], "ir.Chart"]
@@ -83,7 +77,7 @@ class PlotKind:
 
     Attributes:
         name: Kind name, as given to ``cta plot --kind``.
-        group: Dashboard tab the kind belongs to, one of ``GROUPS``.
+        group: Catalog group the kind belongs to, one of ``GROUPS``.
         title: Human-readable title.
         build: Function that builds the chart from a data context and the
             resolved options.
@@ -131,7 +125,6 @@ GROUPS = (
     "kernels",
     "edge",
     "drift",
-    "custom",
 )
 
 # Built-in plot kinds; ``kind_catalog`` sorts them by group and name.
@@ -142,7 +135,6 @@ PLOT_KINDS: plugins.Registry[PlotKind] = plugins.Registry(
         for module in (
             "comparisons",
             "concurrency",
-            "custom",
             "distributed",
             "distributions",
             "effects",
@@ -156,7 +148,6 @@ PLOT_KINDS: plugins.Registry[PlotKind] = plugins.Registry(
             "network",
             "scopes",
             "series",
-            "simulation",
             "steps",
             "summary",
             "sweeps",
@@ -181,7 +172,7 @@ def register_plot(
 
     Args:
         name: Kind name; registering a name again replaces the earlier kind.
-        group: Dashboard tab of the kind, one of ``GROUPS``.
+        group: Catalog group of the kind, one of ``GROUPS``.
         title: Human-readable title.
         options: The kind's own declared options.
         aliases: Other names that resolve to this kind.

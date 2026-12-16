@@ -8,7 +8,7 @@ import warnings
 import numpy as np
 import polars as pl
 
-from cta import _native as native
+from cta._fast import analysis as fast_analysis
 
 # Nominal 400GbE (50 GB/s) LogGP parameters, used ONLY when comm ops have no
 # recorded duration_ns (e.g. GOAL).
@@ -160,7 +160,7 @@ def solve_distributed_dag(nodes: pl.DataFrame, edges: pl.DataFrame) -> DagStats:
     if num_nodes == 0:
         return DagStats(0, 0, 0, 0.0, 0.0, 0.0, 0, 0.0, 0.0)
 
-    solved = native.solve_dag(
+    solved = fast_analysis.solve_dag(
         graph.weights_ns,
         graph.is_comm,
         graph.is_compute,
@@ -220,7 +220,7 @@ def _global_edges(
         edge can appear more than once.
     """
     op_class = indexed["op_class"]
-    sources, destinations, _ = native.build_dag_edges(
+    sources, destinations, _ = fast_analysis.build_dag_edges(
         _key(indexed["rank"]),
         _key(indexed["node_id"]),
         np.ascontiguousarray(

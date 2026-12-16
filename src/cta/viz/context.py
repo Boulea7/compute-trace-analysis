@@ -1,4 +1,4 @@
-"""Data access for plots: named raw tables, report tables and SQL.
+"""Data access for plots: named raw tables and report tables.
 
 Raw tables (kernels, steps, gpu_metrics, ...) come from the cache paths the
 report keeps. They are sliced with the same function the aspects use
@@ -13,15 +13,12 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
 import pathlib
-import re
-from typing import Any, cast
+from typing import Any
 
 import polars as pl
 
-from cta import _optional
 from cta import models
 from cta.analysis import step_slicing
-from cta.viz import linking
 from cta.viz import registry
 
 SOURCES = (
@@ -48,7 +45,7 @@ _UNSLICED_TABLES = (
 
 
 class DataContext:
-    """The data a plot draws from: one report's tables, raw tables and SQL.
+    """The data a plot draws from: one report's tables and raw trace tables.
 
     Raw tables are loaded on first use and then kept.
 
@@ -56,8 +53,6 @@ class DataContext:
         report: The report being plotted; None for plots that need no report
             (such as ``history``).
         history: Glob of saved ``report.json`` files for the ``history`` plot.
-        selection: The step and kernel family every chart follows (see
-            ``cta.viz.linking``); empty picks nothing.
     """
 
     def __init__(
@@ -65,18 +60,15 @@ class DataContext:
         report: models.Report | None = None,
         *,
         history: str | None = None,
-        selection: linking.Selection | None = None,
     ) -> None:
         """Initialises the context.
 
         Args:
             report: The report to plot, if any.
             history: Glob of saved ``report.json`` files, if any.
-            selection: The step and kernel family the charts follow, if any.
         """
         self.report = report
         self.history = history
-        self.selection = selection or linking.Selection()
         self._raw_tables: dict[str, pl.DataFrame] = {}
         self._is_built = False
 
@@ -250,9 +242,9 @@ class DataContext:
 
         Args:
             name: Source name, one of ``SOURCES``.
-            opts: Resolved plot options; ``labels``, ``rank``, ``device``,
-                ``steps`` and ``where`` filter the rows. Filters on a column
-                the table lacks (rank, device, step index) are skipped.
+            opts: Resolved plot options; ``labels``, ``rank``, ``device`` and
+                ``steps`` filter the rows. Filters on a column the table lacks
+                (rank, device, step index) are skipped.
 
         Returns:
             The filtered table.
@@ -260,7 +252,6 @@ class DataContext:
         Raises:
             NotApplicableError: If the source is unknown, missing from the
                 report, or empty after filtering.
-            ValueError: If the ``where`` predicate is invalid SQL.
         """
         if name not in SOURCES:
             raise registry.NotApplicableError(
@@ -289,95 +280,11 @@ class DataContext:
                 table = table.filter(pl.col("idx") >= first_step)
             if end_step is not None:
                 table = table.filter(pl.col("idx") < end_step)
-        if options.get("where"):
-            table = _sql_filter(table, str(options["where"]))
         if table.is_empty():
             raise registry.NotApplicableError(
                 f"source '{name}' is empty after filters"
             )
         return table
-
-    # SQL.
-
-    def sql(
-        self, query: str, opts: Mapping[str, Any] | None = None
-    ) -> pl.DataFrame:
-        """Runs DuckDB SQL over the named tables the query mentions.
-
-        Raw sources are registered under their name (see
-        ``cta plot --list-sources``) with ``opts`` filters applied; report
-        tables as ``report_<aspect>`` (summary) and
-        ``report_<aspect>_<table>`` (details).
-
-        Args:
-            query: The SQL query.
-            opts: Resolved plot options used to filter the raw tables.
-
-        Returns:
-            The query result.
-
-        Raises:
-            NotApplicableError: If DuckDB is not installed, or a raw
-                table the query mentions is missing or empty after
-                filtering.
-            ValueError: If DuckDB rejects the query.
-        """
-        duckdb = _require_duckdb()
-        connection = duckdb.connect()
-        try:
-            for name in SOURCES:
-                if re.search(rf"\b{name}\b", query):
-                    raw_table = self.frame(name, opts)
-                    connection.register(name, raw_table.to_arrow())
-            if self.report is not None:
-                for aspect_name, result in self.report.aspects.items():
-                    tables_by_suffix = {
-                        "": result.summary,
-                        **{
-                            f"_{table_name}": table
-                            for table_name, table in result.details.items()
-                        },
-                    }
-                    for suffix, table in tables_by_suffix.items():
-                        view_name = f"report_{aspect_name}{suffix}"
-                        if (
-                            re.search(rf"\b{view_name}\b", query)
-                            and table.height
-                        ):
-                            connection.register(view_name, table.to_arrow())
-            return _to_polars(connection.sql(query))
-        except duckdb.Error as exc:
-            raise ValueError(
-                f"SQL error: {exc}\nTables: {', '.join(SOURCES)}, "
-                "report_<aspect>[_<table>]"
-            ) from exc
-        finally:
-            connection.close()
-
-    def describe(self) -> dict[str, list[str]]:
-        """Returns the columns of every table, for ``--list-sources``.
-
-        Returns:
-            Table name -> column names; raw tables first, then report tables
-            under their SQL names.
-
-        Raises:
-            NotApplicableError: If there is no report or it has no cached
-                trace tables.
-        """
-        columns_by_table = {
-            name: self._raw_tables[name].columns for name in self.available()
-        }
-        if self.report is not None:
-            for aspect_name, result in self.report.aspects.items():
-                columns_by_table[f"report_{aspect_name}"] = (
-                    result.summary.columns
-                )
-                for table_name, table in result.details.items():
-                    columns_by_table[f"report_{aspect_name}_{table_name}"] = (
-                        table.columns
-                    )
-        return columns_by_table
 
 
 def _trial_tables(
@@ -515,21 +422,6 @@ def _with_constants(
     )
 
 
-def _to_polars(result: Any) -> pl.DataFrame:
-    """Converts a DuckDB query result to a Polars frame."""
-    relation = cast(Any, result)
-    # duckdb >= 2 has to_arrow_table; older versions have fetch_arrow_table.
-    table = (
-        relation.to_arrow_table()
-        if hasattr(relation, "to_arrow_table")
-        else relation.fetch_arrow_table()
-    )
-    converted = pl.from_arrow(table)
-    if isinstance(converted, pl.DataFrame):
-        return converted
-    return converted.to_frame()
-
-
 def _with_times(df: pl.DataFrame, origins: pl.DataFrame) -> pl.DataFrame:
     """Adds ``t_ms``/``end_ms`` relative to the rank origin and ``duration_ms``.
 
@@ -563,45 +455,3 @@ def _with_sample_times(
         )
         .drop("_t0")
     )
-
-
-def _require_duckdb() -> Any:
-    """Imports DuckDB, or says which extra provides it.
-
-    Raises:
-        NotApplicableError: DuckDB is not installed, so SQL, ``where``
-            filters and the ``custom`` kind cannot run.
-    """
-    try:
-        return _optional.require(
-            "duckdb", extra="sql", purpose="SQL plots and 'where' filters"
-        )
-    except ImportError as exc:
-        raise registry.NotApplicableError(str(exc)) from exc
-
-
-def _sql_filter(df: pl.DataFrame, predicate: str) -> pl.DataFrame:
-    """Keeps the rows of ``df`` that satisfy a SQL predicate (DuckDB).
-
-    Args:
-        df: Any table; the predicate sees it as table ``t``.
-        predicate: SQL boolean expression.
-
-    Returns:
-        The matching rows.
-
-    Raises:
-        NotApplicableError: If DuckDB is not installed.
-        ValueError: If DuckDB rejects the predicate.
-    """
-    duckdb = _require_duckdb()
-    connection = duckdb.connect()
-    try:
-        connection.register("t", df.to_arrow())
-        return _to_polars(connection.sql(f"SELECT * FROM t WHERE {predicate}"))
-    except duckdb.Error as exc:
-        raise ValueError(
-            f"invalid 'where' predicate {predicate!r}: {exc}"
-        ) from exc
-    finally:
-        connection.close()

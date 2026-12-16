@@ -1,9 +1,8 @@
-"""Backend-neutral chart description.
+"""Chart description IR rendered by Matplotlib.
 
-Plot kinds build a :class:`Chart` from data; ``render_mpl`` and
-``render_plotly`` draw it. Keeping the marks to a handful (bar, barh, line,
-step, scatter, box, violin, hist, heatmap, segment, band, hline, vline, text)
-is what lets every kind, including user SQL plots, come out of both backends.
+Plot kinds build a :class:`Chart` from data; ``cta.viz.backends.matplotlib``
+draws it from a small set of marks (bar, barh, line, step, scatter, box,
+violin, radar, hist, heatmap, segment, band, hline, vline, text).
 """
 
 from __future__ import annotations
@@ -55,11 +54,7 @@ class Trace:
         z: Heatmap cell values, one row per y label.
         size: Scatter marker sizes.
         text: Per-point text (annotations, hover text).
-        meta: Filter tags (``label``, ``rank``, ``device``) the dashboard uses
-            to hide or show the trace. ``family`` or ``family_axis="x"|"y"``
-            marks a trace that is one kernel family, or whose category
-            labels are families; ``cta.viz.linking`` dims the other
-            families through these tags.
+        meta: Optional metadata tags on the trace.
         style: Mark options (alpha, width, dash, stack, bins, cmap, density,
             marker, ...); ``ci`` pins the palette index and ``nolegend``
             hides the legend entry.
@@ -101,10 +96,7 @@ class Panel:
         legend: If False, no legend is drawn.
         xrange: Fixed x-axis limits; None lets the backend choose.
         colorbar: Label of the heatmap/scatter colour bar.
-        xkind: ``"step"`` marks a step axis that the dashboard's step-range
-            filter may drive. ``"time"`` marks an axis in ms since the rank's
-            origin (the ``t_ms`` of the kernel, call and step tables), which
-            a picked step zooms to (``cta.viz.linking``).
+        xkind: Optional semantic axis kind (``"step"`` or ``"time"``).
         polar: If True, the panel has polar axes (for ``radar`` traces).
         stacked: If True, bar traces stack instead of grouping.
         overlay: If True, bar traces share one position (waterfalls: floating
@@ -135,13 +127,11 @@ class Chart:
         title: Figure title.
         panels: The panels, filled into the grid row by row.
         cols: Number of grid columns.
-        notes: One-line caption. The dashboard shows it under the chart and
-            Matplotlib output draws it below the axes; Plotly figures leave
-            it out.
+        notes: One-line caption drawn below the axes.
         size: Figure size in inches; None uses the theme default for the
             panel count.
         sharey: If True, panels share the y axis.
-        meta: Extra figure metadata, passed on to the Plotly layout.
+        meta: Extra figure metadata.
     """
 
     title: str

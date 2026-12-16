@@ -81,24 +81,6 @@ DARK_RC: dict[str, Any] = {
     "grid.color": "#8a9099",
 }
 
-# Matplotlib colormap name -> Plotly colorscale name.
-PLOTLY_SCALES = {
-    "viridis": "Viridis",
-    "magma": "Magma",
-    "plasma": "Plasma",
-    "cividis": "Cividis",
-    "inferno": "Inferno",
-    "Blues": "Blues",
-    "Greens": "Greens",
-    "Oranges": "Oranges",
-    "Reds": "Reds",
-    "Greys": "Greys",
-    "RdBu": "RdBu",
-    "RdBu_r": "RdBu_r",
-    "coolwarm": "RdBu_r",
-    "YlOrRd": "YlOrRd",
-}
-
 
 def palette(name: str | None) -> tuple[str, ...]:
     """Returns the colours of a named palette or of an explicit colour list.

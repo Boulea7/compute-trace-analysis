@@ -24,7 +24,7 @@ from cta import table_schemas
 from cta.adapters.jax import reader as jax_reader
 from cta.adapters.kineto import reader as kineto_reader
 from cta.ingest import discovery
-from cta.synth import jax as synth_jax
+from tests._fixtures import jax as synth_jax
 
 REAL_JAX_DIR = pathlib.Path(__file__).resolve().parents[2] / "data_real" / "f"
 

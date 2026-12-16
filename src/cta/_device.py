@@ -1,15 +1,15 @@
-"""Which device the analysis runs on: the CPU, or a GPU when there is one.
+"""Which device table queries run on: the CPU, or a CUDA GPU via Polars.
 
 The option is ``accelerator`` (``--accelerator``), not ``device``, because
-``devices`` already names the GPU ids of a trace. It is ``"auto"``, ``"cpu"``,
-``"cuda"`` or ``"metal"``. The CPU path
-is always there and is the fallback for everything: a device that is not
-available, a build without GPU support, a driver or memory error. Asking for
-a device that is missing is not an error; :func:`resolve` returns the CPU, says
-why once, and the analysis goes on. Only a name that is no device is refused.
+``devices`` already names the GPU ids of a trace. It is ``"auto"``, ``"cpu"``
+or ``"cuda"``. The CPU path is always there and is the fallback for
+everything: a device that is not available, a missing ``cudf-polars``
+package, or a driver or memory error. Asking for a device that is missing is
+not an error; :func:`resolve` returns the CPU, says why once, and the
+analysis goes on. Only a name that is no device is refused.
 
-``auto`` takes a GPU only when the job is big enough to repay moving its data,
-so small analyses never pay for a transfer.
+``auto`` takes a GPU only when the table is large enough to repay moving its
+data, so small analyses never pay for a transfer.
 """
 
 from __future__ import annotations
@@ -18,27 +18,21 @@ from collections.abc import Iterator
 import contextlib
 import contextvars
 import dataclasses
+import shutil
+import subprocess
 import warnings
 
 import polars as pl
 
 from cta import _optional
 
-DEVICES = ("auto", "cpu", "cuda", "metal")
+DEVICES = ("auto", "cpu", "cuda")
 
-# `auto` moves a job to a GPU from this much work on (vertices x scenarios for
-# the what-if solver). Measured with scripts/native/bench_gpu.py on an A100
-# against 8 CPU threads: 0.1x at 5e6, 9.6x at 8e7, 3x to 44x from there up. The
-# CPU wins below a few million because of the transfer and launch cost.
 AUTO_MIN_WORK = 50_000_000
 
 AUTO_BACKENDS = ("cuda",)
 
-# `auto` runs a table query on the GPU engine from this many rows on. A
-# group-by of 2000 keys on an A100 (scripts/native/bench_tables.py) was 1.0x
-# the CPU at 1e6 rows, 1.7x at 1e7 and 1.2x at 5e7, so the gain is small:
-# tables take the GPU on request (`--accelerator cuda`), and `auto` only when
-# huge.
+# `auto` runs a table query on the GPU engine from this many rows on.
 AUTO_MIN_ROWS = 50_000_000
 
 _requested: contextvars.ContextVar[str] = contextvars.ContextVar(
@@ -52,7 +46,7 @@ class Device:
     """The device a job runs on.
 
     Attributes:
-        name: ``"cpu"``, ``"cuda"`` or ``"metal"``: where it runs.
+        name: ``"cpu"`` or ``"cuda"``: where it runs.
         requested: What was asked for, ``"auto"`` included.
         note: Why the CPU was used when a GPU was asked for; empty if the
             request was met.
@@ -75,22 +69,35 @@ def check(name: str) -> str:
     value = str(name).strip().lower()
     if value not in DEVICES:
         raise ValueError(
-            f"Unknown accelerator {name!r}; expected auto, cpu, cuda or metal"
+            f"Unknown accelerator {name!r}; expected auto, cpu or cuda"
         )
     return value
 
 
-def backends() -> list[str]:
-    """Returns the GPU backends this build has and finds a device for.
-
-    A backend is listed only if it was compiled in *and* a device answers, so
-    a build with CUDA on a machine without a GPU lists nothing.
-    """
+def _has_nvidia_gpu() -> bool:
+    """Returns whether an NVIDIA GPU is reachable on this host."""
+    nvidia_smi = shutil.which("nvidia-smi")
+    if nvidia_smi is None:
+        return False
     try:
-        from cta import _native
+        proc = subprocess.run(
+            [nvidia_smi, "-L"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+        return proc.returncode == 0 and bool(proc.stdout.strip())
+    except (OSError, subprocess.SubprocessError):
+        return False
 
-        found = getattr(_native, "gpu_backends", None)
-        return list(found()) if found is not None else []
+
+def backends() -> list[str]:
+    """Returns the GPU backends available on this host."""
+    try:
+        if polars_gpu_available() and _has_nvidia_gpu():
+            return ["cuda"]
+        return []
     except Exception:  # a broken driver must not break the analysis
         return []
 
@@ -104,7 +111,7 @@ def resolve(requested: str = "auto", *, work: int | None = None) -> Device:
     """Picks the device for a job.
 
     Args:
-        requested: ``"auto"``, ``"cpu"``, ``"cuda"`` or ``"metal"``.
+        requested: ``"auto"``, ``"cpu"`` or ``"cuda"``.
         work: The size of the job, so ``auto`` can tell whether a GPU repays
             the transfer; None means unknown, which stays on the CPU.
 
@@ -158,8 +165,7 @@ def collect(lazy: pl.LazyFrame, *, rows: int | None = None) -> pl.DataFrame:
 
     ``cuda`` (or ``auto`` with at least :data:`AUTO_MIN_ROWS` rows and a CUDA
     device) uses Polars' GPU engine. A missing ``cudf-polars``, or a GPU
-    error, gives the CPU result and a warning the first time. Polars has no
-    Metal engine, so ``metal`` runs on the CPU.
+    error, gives the CPU result and a warning the first time.
 
     Args:
         lazy: The query.

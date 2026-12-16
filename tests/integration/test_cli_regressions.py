@@ -2,8 +2,7 @@
 
 Covers gate parsing and unknown-gate handling, version reporting, the `list`
 command, machine-readable JSON output, exports, manifest overrides, cache
-hits for copied traces, group immutability, DAG cycle warnings and the
-opt-in HTA aspect.
+hits for copied traces, group immutability, and DAG cycle warnings.
 """
 
 from __future__ import annotations
@@ -19,7 +18,7 @@ from typer import testing
 import cta
 from cta import gating
 from cta.cli import app as cli_app
-from cta.synth import chakra
+from tests._fixtures import chakra
 
 cli_runner = testing.CliRunner()
 
@@ -135,7 +134,7 @@ def test_list_includes_plugin_export_formats_and_plot_kinds() -> None:
         return {}
 
     @viz_registry.register_plot(
-        "zz_test_kind", group="custom", title="ZZ test kind"
+        "zz_test_kind", group="overview", title="ZZ test kind"
     )
     def _kind(ctx: Any, opts: Any) -> Any:
         raise NotImplementedError
@@ -289,56 +288,3 @@ def test_dag_cycle_warns() -> None:
     edges = pl.DataFrame({"rank": [0, 0], "src_id": [1, 2], "dst_id": [2, 1]})
     with pytest.warns(RuntimeWarning, match="cycle"):
         dag.solve_distributed_dag(nodes, edges)
-
-
-def test_hta_aspect_is_opt_in_and_wraps_hta(tmp_path: pathlib.Path) -> None:
-    pytest.importorskip("hta")
-    from cta.synth import kineto
-
-    baseline_trace_path = tmp_path / "a.json.gz"
-    candidate_trace_path = tmp_path / "b.json.gz"
-    kineto.write_trace(baseline_trace_path, attn_us=450.0, gemm_us=600.0)
-    kineto.write_trace(
-        candidate_trace_path, attn_us=210.0, gemm_us=280.0, kernel_variant="fp8"
-    )
-    cache_dir = tmp_path / "cache"
-
-    # HTA is not run by default.
-    default_report = cta.compare(
-        baseline_trace_path, candidate_trace_path, cache_dir=cache_dir
-    )
-    assert "hta" not in default_report.aspects
-
-    report = cta.compare(
-        baseline_trace_path,
-        candidate_trace_path,
-        aspects=["hta"],
-        cache_dir=cache_dir,
-    )
-    summary = report.to_polars("hta")
-    metrics = set(summary["metric"].to_list())
-    assert {
-        "idle_host_wait_us",
-        "launch_delay_mean_us",
-        "queue_length_max",
-    } <= metrics
-    details = report.aspect("hta").details
-    assert any(name.startswith("launch_stats[") for name in details)
-
-    result = cli_runner.invoke(
-        cli_app.app,
-        [
-            "compare",
-            str(baseline_trace_path),
-            str(candidate_trace_path),
-            "-a",
-            "hta",
-            "--cache-dir",
-            str(cache_dir),
-            "--format",
-            "json",
-        ],
-    )
-    assert result.exit_code == 0, result.output
-    # HTA's progress logging must not leak into machine-readable stdout.
-    json.loads(result.stdout)

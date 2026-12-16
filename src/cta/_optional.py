@@ -17,7 +17,7 @@ def install_hint(extra: str) -> str:
     """Returns the pip command that installs an extra.
 
     Args:
-        extra: Name of the extra, e.g. ``"viz"``.
+        extra: Name of the extra, e.g. ``"gpu"``.
 
     Returns:
         ``pip install 'compute-trace-analysis[<extra>]'``.
@@ -29,9 +29,9 @@ def missing(module: str, *, extra: str, purpose: str) -> ImportError:
     """Returns the error to raise when an optional module is not installed.
 
     Args:
-        module: The missing module, e.g. ``"plotly.graph_objects"``.
+        module: The missing module, e.g. ``"cudf_polars"``.
         extra: The extra that installs it.
-        purpose: What needs it, e.g. ``"interactive HTML plots"``.
+        purpose: What needs it, e.g. ``"GPU-accelerated table queries"``.
 
     Returns:
         An ImportError whose message names the package and the pip command.

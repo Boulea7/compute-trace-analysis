@@ -1,4 +1,4 @@
-"""Tests for violin plots, plot kinds catalog, and multi-backend rendering."""
+"""Tests for violin plots, plot kinds catalog, and Matplotlib rendering."""
 
 from __future__ import annotations
 
@@ -11,14 +11,9 @@ import pytest
 
 import cta
 from cta import models
-from cta import viz
-from cta.viz import context
 from cta.viz import ir
-from cta.viz import plots
 from cta.viz import registry as viz_registry
-from cta.viz import suitability
 from cta.viz.backends import matplotlib as mpl_backend
-from cta.viz.backends import plotly as plotly_backend
 
 
 def _trace(mark: str, **fields: Any) -> ir.Trace:
@@ -157,34 +152,6 @@ def test_matplotlib_violin_rendering_formats(tmp_path: pathlib.Path) -> None:
     assert "<svg" in svg_path.read_text()
 
 
-def test_plotly_violin_rendering(tmp_path: pathlib.Path) -> None:
-    pytest.importorskip("plotly")
-    panel = ir.Panel(
-        traces=[
-            ir.Trace("violin", y=[1.0, 2.0, 2.5, 3.0, 3.5, 4.0], name="A"),
-            ir.Trace("violin", y=[2.0, 3.0, 3.5, 4.0, 4.5, 6.0], name="B"),
-        ]
-    )
-    chart = ir.Chart(title="Violin Test", panels=[panel])
-    plotly_fig = plotly_backend.render(chart)
-    html_path = tmp_path / "violin.html"
-    plots.write_html(plotly_fig, html_path)
-    assert html_path.stat().st_size > 1000
-    content = html_path.read_text().lower()
-    assert "plotly" in content
-
-
-def test_custom_mark_violin(tmp_path: pathlib.Path) -> None:
-    report = _report_fixture(tmp_path)
-    ctx = context.DataContext(report)
-    chart, _ = viz.build_chart(
-        ctx,
-        "custom",
-        {"source": "kernels", "mark": "violin", "y": "duration_ms"},
-    )
-    assert any(t.mark == "violin" for p in chart.panels for t in p.traces)
-
-
 def test_report_plot_api(tmp_path: pathlib.Path) -> None:
     report = _report_fixture(tmp_path)
 
@@ -192,12 +159,6 @@ def test_report_plot_api(tmp_path: pathlib.Path) -> None:
     v_png = tmp_path / "v.png"
     report.plot(kind="violin", path=v_png)
     assert v_png.stat().st_size > 1000
-
-    # Violin plot interactive HTML
-    pytest.importorskip("plotly")
-    v_html = tmp_path / "v.html"
-    report.plot(kind="violin", path=v_html)
-    assert v_html.stat().st_size > 1000
 
     # Boxplot static
     b_png = tmp_path / "b.png"
@@ -221,19 +182,11 @@ def test_report_plot_api(tmp_path: pathlib.Path) -> None:
 
 
 def test_violin_with_numpy_array(tmp_path: pathlib.Path) -> None:
-    pytest.importorskip("plotly")
     y_arr = np.array([1.0, 2.0, 3.0])
     trace = _trace("violin", y=y_arr, name="np_trace")
     panel = ir.Panel(traces=[trace])
     chart = ir.Chart(title="Violin NumPy", panels=[panel])
 
-    # Check suitability without raising ValueError
-    report = _report_fixture(tmp_path)
-    ctx = context.DataContext(report)
-    msgs = suitability.check_suitability(ctx, "violin", {}, chart=chart)
-    assert any("Sample size (N=3) is too small" in m for m in msgs)
-
-    # Render in Matplotlib (.pdf, .png, .svg)
     fig = mpl_backend.render(chart)
     pdf_path = tmp_path / "np_violin.pdf"
     fig.savefig(pdf_path, bbox_inches="tight")
@@ -247,48 +200,17 @@ def test_violin_with_numpy_array(tmp_path: pathlib.Path) -> None:
     fig.savefig(svg_path, bbox_inches="tight")
     assert svg_path.stat().st_size > 500
 
-    # Render in Plotly (.html)
-    plotly_fig = plotly_backend.render(chart)
-    html_path = tmp_path / "np_violin.html"
-    plots.write_html(plotly_fig, html_path)
-    assert html_path.stat().st_size > 1000
-
 
 def test_violin_with_polars_series(tmp_path: pathlib.Path) -> None:
-    pytest.importorskip("plotly")
     y_series = pl.Series("y", [1.0, 2.0, 3.0])
     trace = _trace("violin", y=y_series, name="pl_trace")
     panel = ir.Panel(traces=[trace])
     chart = ir.Chart(title="Violin Polars", panels=[panel])
 
-    # Check suitability without raising TypeError
-    report = _report_fixture(tmp_path)
-    ctx = context.DataContext(report)
-    msgs = suitability.check_suitability(ctx, "violin", {}, chart=chart)
-    assert any("Sample size (N=3) is too small" in m for m in msgs)
-
-    # Render in Matplotlib (.pdf, .png, .svg)
     fig = mpl_backend.render(chart)
     png_path = tmp_path / "pl_violin.png"
     fig.savefig(png_path, bbox_inches="tight")
     assert png_path.stat().st_size > 1000
-
-    # Render in Plotly (.html)
-    plotly_fig = plotly_backend.render(chart)
-    html_path = tmp_path / "pl_violin.html"
-    plots.write_html(plotly_fig, html_path)
-    assert html_path.stat().st_size > 1000
-
-
-def test_violin_zero_array_no_silent_data_loss(tmp_path: pathlib.Path) -> None:
-    trace = _trace("violin", y=np.array([0.0]), name="zero_arr")
-    panel = ir.Panel(traces=[trace])
-    chart = ir.Chart(title="Violin Zero Array", panels=[panel])
-    report = _report_fixture(tmp_path)
-    ctx = context.DataContext(report)
-    msgs = suitability.check_suitability(ctx, "violin", {}, chart=chart)
-    # Correctly evaluated as sample size 1 (not 0)
-    assert any("Sample size (N=1) is too small" in m for m in msgs)
 
 
 def test_violin_none_filtering_render_mpl(tmp_path: pathlib.Path) -> None:

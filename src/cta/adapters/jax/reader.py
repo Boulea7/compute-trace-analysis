@@ -6,7 +6,7 @@ A trace session (``<logdir>/plugins/profile/<run>/``) holds
 ``.pftrace`` exports). These describe the same profile, so one source per host
 is read: the XProf Chrome trace if present, else ``perfetto_trace.json.gz``,
 else binary ``.pftrace`` exports, else ``<host>.xplane.pb`` (all parsed
-natively in C++20 via ``cta._native.read_jax``).
+via ``cta._fast.jax.read_jax``).
 
 Device ops are every event on a ``/device:*`` stream (GPU kernels, memcpys,
 memsets) plus XLA:CPU thunks (events with an ``hlo_op`` argument on the host).
@@ -30,10 +30,10 @@ import zlib
 import numpy as np
 import polars as pl
 
-from cta import _native as native
 from cta import models
 from cta import plugins
 from cta import table_schemas
+from cta._fast import jax as fast_jax
 from cta.adapters import common
 from cta.adapters import runtime_calls
 from cta.analysis import alignment
@@ -225,7 +225,7 @@ class JaxAdapter:
         call_frames: list[pl.DataFrame] = []
         runtime_by_name: dict[str, list[int]] = {}
         for rank, path in enumerate(select_sources(artifact.paths)):
-            columns = native.read_jax(str(path))
+            columns = fast_jax.read_jax(str(path))
             shard_kernels, shard_steps, shard_net, shard_calls = _ingest_shard(
                 columns, rank, path.name, runtime_by_name
             )

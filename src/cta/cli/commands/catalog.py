@@ -38,14 +38,13 @@ def list_command() -> None:
     for name in sorted(writers.WRITERS):
         export_table.add_row(name)
     output.console.print(export_table)
-    devices_table = table.Table(title="Devices (--device)")
+    devices_table = table.Table(title="Devices (--accelerator)")
     devices_table.add_column("device")
     devices_table.add_column("available")
     devices_table.add_row("cpu", "always")
-    for name in ("cuda", "metal"):
-        devices_table.add_row(
-            name, "yes" if name in _device.backends() else "no"
-        )
+    devices_table.add_row(
+        "cuda", "yes" if "cuda" in _device.backends() else "no"
+    )
     output.console.print(devices_table)
     plots_table = table.Table(title="Plot kinds (cta plot --kind)")
     for column in ("kind", "group", "title"):

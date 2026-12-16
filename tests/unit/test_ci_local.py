@@ -40,7 +40,6 @@ def test_the_core_install_checks_are_the_ones_ci_runs() -> None:
     script = (ROOT / "ci-local.sh").read_text()
     ci = _workflow_commands("core-install")
 
-    assert "./configure.sh" in ci and "./configure.sh" in script
     assert "pytest tests/unit/test_install_extras.py" in ci
     assert "tests/unit/test_install_extras.py" in script
 

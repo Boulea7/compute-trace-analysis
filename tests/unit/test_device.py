@@ -1,4 +1,4 @@
-"""Device selection: `accelerator` is auto, cpu, cuda or metal.
+"""Device selection: `accelerator` is auto, cpu or cuda.
 
 The CPU is always the fallback.
 
@@ -58,11 +58,11 @@ def test_a_missing_device_falls_back_to_the_cpu_with_one_warning(
 
 
 def test_a_present_device_is_used(monkeypatch: pytest.MonkeyPatch) -> None:
-    _with_gpu(monkeypatch, "metal")
+    _with_gpu(monkeypatch, "cuda")
 
-    device = _device.resolve("metal")
+    device = _device.resolve("cuda")
 
-    assert device.name == "metal"
+    assert device.name == "cuda"
     assert device.note == ""
 
 
@@ -80,14 +80,6 @@ def test_auto_picks_a_gpu_only_for_enough_work(
     assert unknown.name == "cpu"  # no size given: do not pay for a transfer
 
 
-def test_auto_does_not_pick_metal(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Metal is fp32 and no faster than the CPU on an M1: only on request."""
-    _with_gpu(monkeypatch, "metal")
-
-    assert _device.resolve("auto", work=10**10).name == "cpu"
-    assert _device.resolve("metal").name == "metal"
-
-
 def test_auto_without_a_gpu_is_the_cpu_and_silent(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -101,7 +93,7 @@ def test_auto_without_a_gpu_is_the_cpu_and_silent(
 
 
 def test_a_name_that_is_not_a_device_is_refused() -> None:
-    with pytest.raises(ValueError, match="auto, cpu, cuda or metal"):
+    with pytest.raises(ValueError, match="auto, cpu or cuda"):
         _device.resolve("tpu")
 
 
@@ -155,7 +147,7 @@ def test_the_manifest_refuses_a_device_that_does_not_exist(
 def test_the_cli_takes_a_device_and_lists_what_it_found(
     tmp_path: pathlib.Path,
 ) -> None:
-    from cta.synth import goal
+    from tests._fixtures import goal
 
     trace = tmp_path / "t.goal"
     goal.write_allreduce(trace)

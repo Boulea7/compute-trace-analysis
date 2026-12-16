@@ -217,12 +217,10 @@ config:
     assert len(report.violations) == 0
 
     out_dir = tmp_path / "out"
-    written = report.export(
-        out_dir, formats=("markdown", "latex", "csv", "json")
-    )
+    written = report.export(out_dir, formats=("markdown", "csv", "json"))
     assert (out_dir / "report.md").exists()
-    assert "\\toprule" in (out_dir / "report.tex").read_text()
-    assert len(written) == 4
+    assert (out_dir / "report.json").exists()
+    assert len(written) == 3
 
 
 def test_alignment_and_entity_comparison() -> None:
@@ -331,32 +329,12 @@ def test_import_cta_is_lazy() -> None:
 
     code = (
         "import sys, cta; "
-        "heavy = [m for m in ('polars', 'scipy', 'pandas', 'hta', "
-        "'matplotlib', 'google.protobuf', 'chakra') "
+        "heavy = [m for m in ('polars', 'scipy', 'pandas', 'matplotlib') "
         "if m in sys.modules]; "
         "assert not heavy, heavy; "
         "cta.compare; assert 'polars' in sys.modules"
     )
     subprocess.run([sys.executable, "-c", code], check=True)
-
-
-def test_chakra_node_type_numbers_match_generated_enum() -> None:
-    from cta.synth import chakra_proto
-
-    pb2 = chakra_proto.et_def_pb2()
-    for node_type in (
-        "MEM_LOAD_NODE",
-        "MEM_STORE_NODE",
-        "COMP_NODE",
-        "COMM_SEND_NODE",
-        "COMM_RECV_NODE",
-        "COMM_COLL_NODE",
-        "STORAGE_NODE",
-        "DATA_OP_NODE",
-    ):
-        assert getattr(chakra_proto, node_type) == getattr(pb2, node_type), (
-            node_type
-        )
 
 
 def test_compare_entity_tables_survives_an_empty_untyped_group() -> None:

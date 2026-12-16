@@ -359,7 +359,6 @@ def metric_radar(ctx: context.DataContext, options: dict[str, Any]) -> ir.Chart:
         "Metrics against the baseline",
         panel,
         notes=f"Radius is the group's mean over {baseline}'s mean.",
-        meta=chart_helpers.SKIP_SUITABILITY,
     )
 
 
@@ -426,5 +425,4 @@ def parallel_coords(
             ylabel="scaled to the groups' range (0 to 1)",
         ),
         notes="Each metric runs from its lowest to its highest group mean.",
-        meta=chart_helpers.SKIP_SUITABILITY,
     )

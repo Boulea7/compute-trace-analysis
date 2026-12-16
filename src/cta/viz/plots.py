@@ -1,6 +1,6 @@
 """Entry points: build the chart of a plot kind or spec, then render it.
 
-Matplotlib renders pdf/svg/png files, Plotly renders html files.
+Matplotlib renders static PDF, SVG, and PNG files.
 """
 
 from __future__ import annotations
@@ -10,10 +10,8 @@ import pathlib
 from typing import Any, TYPE_CHECKING
 
 from cta.viz import context
-from cta.viz import linking
 from cta.viz import registry as viz_registry
 from cta.viz import spec as viz_spec
-from cta.viz import suitability
 
 # Re-exported for backwards compatibility.
 from cta.viz import theme as theme
@@ -25,20 +23,35 @@ if TYPE_CHECKING:
     from cta.viz import ir
 
 
+def default_specs(ctx: context.DataContext) -> list[viz_spec.PlotSpec]:
+    """Returns a spec for every registered kind that needs no user input.
+
+    Leaves out ``history`` unless the context has a history glob.
+
+    Args:
+        ctx: Data the plots draw from.
+
+    Returns:
+        One spec with default options per kind, in catalog order.
+    """
+    return [
+        viz_spec.PlotSpec(kind=kind.name)
+        for kind in viz_registry.kind_catalog()
+        if not (kind.name == "history" and not ctx.history)
+    ]
+
+
 def build_chart(
     ctx: context.DataContext,
     kind: str,
     options: Mapping[str, Any] | None = None,
-    *,
-    warn: bool = True,
 ) -> tuple[ir.Chart, dict[str, Any]]:
-    """Builds the backend-neutral chart of a plot kind.
+    """Builds the chart IR of a plot kind.
 
     Args:
         ctx: Data the plot draws from.
         kind: Plot kind name or alias.
         options: The kind's options as given; defaults fill the rest.
-        warn: Whether to warn when the data does not suit the kind.
 
     Returns:
         The chart and the resolved options. A ``title`` option replaces the
@@ -56,9 +69,6 @@ def build_chart(
         chart.title = resolved["title"]
         if len(chart.panels) == 1:
             chart.panels[0].title = resolved["title"]
-    linking.apply(chart, ctx.selection, ctx)
-    if warn:
-        suitability.validate_and_warn(ctx, kind, resolved, chart=chart)
     return chart, resolved
 
 
@@ -88,43 +98,6 @@ def to_matplotlib(
     )
 
 
-def to_plotly(chart: ir.Chart, options: Mapping[str, Any]) -> Any:
-    """Draws a chart as a Plotly figure.
-
-    Args:
-        chart: The chart to draw.
-        options: Resolved options; ``theme``, ``palette``, ``width`` and
-            ``height`` are used.
-
-    Returns:
-        The ``plotly.graph_objects.Figure``.
-    """
-    from cta.viz.backends import plotly as plotly_backend
-
-    return plotly_backend.render(
-        chart,
-        theme=options.get("theme") or "light",
-        palette=options.get("palette"),
-        width=options.get("width"),
-        height=options.get("height"),
-    )
-
-
-def write_html(fig: Any, path: pathlib.Path, *, cdn: bool = False) -> None:
-    """Writes a Plotly figure as a standalone HTML file.
-
-    Args:
-        fig: The Plotly figure.
-        path: Output file; missing parent directories are created.
-        cdn: If True, the page loads plotly.js from the CDN instead of
-            embedding it.
-    """
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fig.write_html(
-        str(path), include_plotlyjs="cdn" if cdn else True, full_html=True
-    )
-
-
 def render_chart(
     chart: ir.Chart,
     options: Mapping[str, Any],
@@ -132,12 +105,8 @@ def render_chart(
     *,
     style: str = "paper_single_col",
     dpi: int = 300,
-    cdn: bool = False,
-) -> Any:
-    """Draws a built chart and writes it to ``path``, if given.
-
-    A ``.html`` path gives an interactive Plotly file; any other path a
-    Matplotlib file in the format of its suffix.
+) -> figure.Figure:
+    """Draws a built chart with Matplotlib and writes it to ``path``, if given.
 
     Args:
         chart: The chart to draw.
@@ -145,16 +114,10 @@ def render_chart(
         path: Output file; None only returns the Matplotlib figure.
         style: Size preset for Matplotlib output.
         dpi: Resolution of raster Matplotlib output.
-        cdn: For HTML output, load plotly.js from the CDN.
 
     Returns:
-        The Plotly figure for HTML output, else the Matplotlib figure
-        (already closed when it was written to a file).
+        The Matplotlib figure (already closed when it was written to a file).
     """
-    if path is not None and path.suffix.lower() == ".html":
-        plotly_figure = to_plotly(chart, options)
-        write_html(plotly_figure, path, cdn=cdn)
-        return plotly_figure
     import matplotlib.pyplot as plt
 
     fig = to_matplotlib(chart, options, style)
@@ -172,33 +135,26 @@ def render_plot(
     path: pathlib.Path | None = None,
     style: str = "paper_single_col",
     dpi: int = 300,
-    selection: linking.Selection | None = None,
     **options: Any,
-) -> Any:
+) -> figure.Figure:
     """Renders one plot kind of a report (see ``cta plot --list-kinds``).
 
     Args:
         report: The report to plot.
         kind: Plot kind name or alias.
-        path: Output file (``.html`` for Plotly); None returns the figure
-            only.
+        path: Output file (PDF, SVG, or PNG); None returns the figure only.
         style: Size preset for Matplotlib output.
         dpi: Resolution of raster Matplotlib output.
-        selection: The step and kernel family to link the chart on (see
-            ``cta.viz.linking``).
         **options: The kind's declared options.
 
     Returns:
-        The rendered figure (see :func:`render_chart`).
+        The rendered Matplotlib figure (see :func:`render_chart`).
 
     Raises:
         ValueError: If the kind or an option is invalid.
-        NotApplicableError: If the kind cannot be drawn for this
-            report.
+        NotApplicableError: If the kind cannot be drawn for this report.
     """
-    chart, resolved = build_chart(
-        context.DataContext(report, selection=selection), kind, options
-    )
+    chart, resolved = build_chart(context.DataContext(report), kind, options)
     return render_chart(chart, resolved, path, style=style, dpi=dpi)
 
 
@@ -209,19 +165,18 @@ def render_spec(
     *,
     style: str = "paper_single_col",
     dpi: int = 300,
-) -> Any:
+) -> figure.Figure:
     """Renders one declarative plot spec.
 
     Args:
         ctx: Data the plot draws from.
         spec: The plot spec.
-        path: Output file (``.html`` for Plotly); None returns the figure
-            only.
+        path: Output file (PDF, SVG, or PNG); None returns the figure only.
         style: Size preset for Matplotlib output.
         dpi: Resolution of raster Matplotlib output.
 
     Returns:
-        The rendered figure (see :func:`render_chart`).
+        The rendered Matplotlib figure (see :func:`render_chart`).
 
     Raises:
         ValueError: If the kind or an option is invalid.

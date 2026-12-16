@@ -53,13 +53,12 @@ case "$MODE" in
     step "Unit & Integration Tests (Pytest)" "$PY" -m pytest --cov=cta --cov-report=term-missing
     # The `core-install` job: the default install, with none of the optional packages.
     TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
-    step "Check this machine with configure.sh" ./configure.sh
     step "Create a clean venv" "${PYTHON:-python3}" -m venv "$TMP/venv"
     step "Install without extras" env CTA_BUILD_DIR="$TMP/build" "$TMP/venv/bin/python" -m pip install -q -e . pytest
     step "Optional packages are absent" "$TMP/venv/bin/python" - <<'PY'
 import importlib.util as u
 
-for name in ("duckdb", "chakra", "google.protobuf", "plotly", "pandas"):
+for name in ("pandas", "ncu_report", "cudf_polars"):
     try:
         found = u.find_spec(name) is not None
     except ModuleNotFoundError:  # the parent package is absent
@@ -74,8 +73,7 @@ PY
     step "Linux container" docker run --rm -v "$PWD":/src:ro ubuntu:24.04 bash -c '
       set -euo pipefail
       export DEBIAN_FRONTEND=noninteractive
-      apt-get update -qq && apt-get install -y -qq g++ cmake zlib1g-dev libsqlite3-dev libprotobuf-dev \
-        protobuf-compiler libsimdjson-dev python3 python3-venv python3-dev git rsync > /dev/null
+      apt-get update -qq && apt-get install -y -qq gcc python3 python3-venv python3-dev git rsync > /dev/null
       rsync -a --exclude .venv --exclude build --exclude "*.so" --exclude .git /src/ /work/
       cd /work
       python3 -m venv /venv && . /venv/bin/activate

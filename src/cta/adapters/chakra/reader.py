@@ -8,16 +8,17 @@ of their usual algorithm).
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+import math
 import pathlib
 from typing import Any
 
 import numpy as np
+import orjson
 import polars as pl
 
-from cta import _native as native
 from cta import models
 from cta import plugins
+from cta._fast import chakra as fast_chakra
 from cta.adapters import common
 
 NODES_SCHEMA = pl.Schema(
@@ -80,21 +81,6 @@ _HOST_OP_PATTERNS: tuple[tuple[tuple[str, ...], str, str], ...] = (
     (("send",), "comm_send", "SEND"),
     (("recv",), "comm_recv", "RECV"),
 )
-
-
-def _dependency_rows(
-    rank: int, node_id: int, dep_ids: Iterable[Any], dep_kind: str
-) -> list[dict[str, object]]:
-    """Builds one ``edges`` row per dependency of a node."""
-    return [
-        {
-            "rank": rank,
-            "src_id": int(dep_id),
-            "dst_id": node_id,
-            "dep_kind": dep_kind,
-        }
-        for dep_id in dep_ids
-    ]
 
 
 def _collective_traffic(nodes: pl.DataFrame, world_size: int) -> pl.DataFrame:
@@ -210,13 +196,6 @@ def _build_traffic_df(nodes: pl.DataFrame, world_size: int) -> pl.DataFrame:
     )
 
 
-def _rows_to_frame(
-    rows: list[dict[str, object]], frame_schema: pl.Schema
-) -> pl.DataFrame:
-    """Builds a frame from rows, or an empty frame with the given schema."""
-    return pl.DataFrame(rows, schema=frame_schema)
-
-
 def _write_tables(
     artifact: models.TraceArtifact,
     nodes: pl.DataFrame,
@@ -291,9 +270,8 @@ class ChakraAdapter:
     ) -> dict[str, pathlib.Path]:
         """Converts the artifact's .et files to nodes/edges/traffic tables.
 
-        Streams chunks from the native protobuf reader directly into zstd
-        Parquet row groups in bounded RAM. Each file's rank comes from its
-        name, else from its index in sorted path order.
+        Each file's rank comes from its name, else from its index in sorted
+        path order.
 
         Args:
             artifact: The Chakra .et artifact to read.
@@ -307,40 +285,57 @@ class ChakraAdapter:
         ranks = [
             common.infer_rank(path, index) for index, path in enumerate(paths)
         ]
-        out_dir.mkdir(parents=True, exist_ok=True)
-        nodes_path = out_dir / "nodes.parquet"
-        edges_path = out_dir / "edges.parquet"
-        traffic_acc = common.OnlineTrafficAccumulator(include_collectives=True)
-
-        with (
-            common.StreamingParquetWriter(
-                nodes_path, NODES_SCHEMA
-            ) as node_writer,
-            common.StreamingParquetWriter(
-                edges_path, EDGES_SCHEMA
-            ) as edge_writer,
-        ):
-            stream = native.open_chakra_et_stream(
-                [str(path) for path in paths], ranks
+        columns = fast_chakra.read_chakra([str(path) for path in paths], ranks)
+        op_codes = columns["op_class"]
+        n_nodes = len(op_codes)
+        if n_nodes:
+            pg_names = (
+                _decode(columns["pg_name"], columns["pg_names"])
+                if "pg_name" in columns
+                else pl.repeat("", n_nodes, eager=True)
             )
-            for chunk in stream:
-                nodes_df, edges_df = common.chunk_to_graph_frames(
-                    chunk, NODES_SCHEMA, EDGES_SCHEMA
-                )
-                traffic_acc.update(nodes_df)
-                node_writer.write_frame(nodes_df)
-                edge_writer.write_frame(edges_df)
+            nodes = pl.DataFrame(
+                {
+                    "rank": columns["rank"],
+                    "node_id": columns["node_id"],
+                    "name": _decode(columns["name"], columns["names"]),
+                    "op_class": pl.Series(op_codes).replace_strict(
+                        _OP_CLASSES, return_dtype=pl.String
+                    ),
+                    "comm_type": _decode(
+                        columns["comm_type"], columns["comm_types"]
+                    ),
+                    "duration_ns": columns["duration_ns"],
+                    "size_bytes": columns["size_bytes"],
+                    "src_rank": columns["src_rank"],
+                    "dst_rank": columns["dst_rank"],
+                    "message_tag": columns["message_tag"],
+                    "num_ops": columns["num_ops"],
+                    "pg_name": pg_names,
+                    "cpu": np.zeros(n_nodes, dtype=np.uint16),
+                    "nic": np.zeros(n_nodes, dtype=np.uint16),
+                },
+                schema=NODES_SCHEMA,
+            )
+        else:
+            nodes = pl.DataFrame(schema=NODES_SCHEMA)
 
-        traffic = traffic_acc.finish(
-            TRAFFIC_SCHEMA, min_world_size=artifact.world_size
-        )
-        traffic_path = out_dir / "traffic.parquet"
-        traffic.write_parquet(traffic_path, compression="zstd")
-        return {
-            "nodes": nodes_path,
-            "edges": edges_path,
-            "traffic": traffic_path,
-        }
+        edge_kinds = columns["edge_kind"]
+        if len(edge_kinds):
+            edges = pl.DataFrame(
+                {
+                    "rank": columns["edge_rank"],
+                    "src_id": columns["edge_src"],
+                    "dst_id": columns["edge_dst"],
+                    "dep_kind": pl.Series(edge_kinds).replace_strict(
+                        _DEPENDENCY_KINDS, return_dtype=pl.String
+                    ),
+                },
+                schema=EDGES_SCHEMA,
+            )
+        else:
+            edges = pl.DataFrame(schema=EDGES_SCHEMA)
+        return _write_tables(artifact, nodes, edges, out_dir)
 
 
 def _classify_host_op(name: str) -> tuple[str, str]:
@@ -352,34 +347,42 @@ def _classify_host_op(name: str) -> tuple[str, str]:
     return "compute", ""
 
 
-def _host_node_row(node: dict[str, Any], rank: int) -> dict[str, object]:
-    """Builds the ``nodes`` row of one host execution trace JSON node."""
-    name = str(node.get("name", ""))
-    op_class, comm_type = _classify_host_op(name)
-    duration_us = float(node.get("dur_us", node.get("duration_micros", 1)))
-    duration_ns = int(duration_us * 1000)
-    size_bytes = int(node.get("comm_bytes", node.get("tensor_bytes", 0)) or 0)
-    default_src_rank = rank if op_class == "comm_send" else -1
-    default_dst_rank = rank if op_class == "comm_recv" else -1
-    src_rank = int(node.get("comm_src", node.get("src_rank", default_src_rank)))
-    dst_rank = int(node.get("comm_dst", node.get("dst_rank", default_dst_rank)))
-    message_tag = int(node.get("comm_tag", node.get("tag", 0)) or 0)
-    return {
-        "rank": rank,
-        "node_id": int(node["id"]),
-        "name": name,
-        "op_class": op_class,
-        "comm_type": comm_type,
-        "duration_ns": max(0, duration_ns),
-        "size_bytes": max(0, size_bytes),
-        "src_rank": src_rank,
-        "dst_rank": dst_rank,
-        "message_tag": max(0, message_tag),
-        "num_ops": 0,
-        "pg_name": str(node.get("pg_name", "") or ""),
-        "cpu": 0,
-        "nic": 0,
-    }
+_INT64_MAX = (1 << 63) - 1
+_INT64_MIN = -(1 << 63)
+_INT64_UPPER_FLOAT = float(1 << 63)
+
+
+def _safe_int(value: Any, default: int = 0) -> int:
+    """Converts a JSON number to int if it fits in int64, else default."""
+    if value is None or isinstance(value, bool):
+        return default
+    if isinstance(value, int):
+        return value if _INT64_MIN <= value <= _INT64_MAX else default
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError):
+        return default
+    if (
+        not math.isfinite(numeric)
+        or numeric < _INT64_MIN
+        or numeric >= _INT64_UPPER_FLOAT
+    ):
+        return default
+    return int(numeric)
+
+
+def _safe_duration_ns(value: Any, default_us: float = 1.0) -> int:
+    """Converts a microsecond duration to non-negative int64 nanoseconds."""
+    if value is None or isinstance(value, bool):
+        return int(default_us * 1000.0)
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError):
+        return 0
+    ns = numeric * 1000.0
+    if not math.isfinite(ns) or ns < 0.0 or ns >= _INT64_UPPER_FLOAT:
+        return 0
+    return int(ns)
 
 
 @plugins.register_adapter("chakra_host", version="1.2")
@@ -426,9 +429,8 @@ class ChakraHostAdapter:
     ) -> dict[str, pathlib.Path]:
         """Converts the artifact's host ET files to nodes/edges/traffic tables.
 
-        Streams chunks from the native simdjson JSON reader directly into zstd
-        Parquet row groups in bounded RAM. Each file's rank comes from its
-        name, else from its index in sorted path order.
+        Each file's rank comes from its name, else from its index in sorted
+        path order.
 
         Args:
             artifact: The host execution trace artifact to read.
@@ -438,41 +440,108 @@ class ChakraHostAdapter:
             The table names ``"nodes"``, ``"edges"`` and ``"traffic"`` mapped
             to their Parquet paths.
         """
-        paths = sorted(artifact.paths)
-        ranks = [
-            common.infer_rank(path, index) for index, path in enumerate(paths)
-        ]
-        out_dir.mkdir(parents=True, exist_ok=True)
-        nodes_path = out_dir / "nodes.parquet"
-        edges_path = out_dir / "edges.parquet"
-        traffic_acc = common.OnlineTrafficAccumulator(include_collectives=True)
+        n_rank: list[int] = []
+        n_id: list[int] = []
+        n_name: list[str] = []
+        n_op_class: list[str] = []
+        n_comm_type: list[str] = []
+        n_dur: list[int] = []
+        n_size: list[int] = []
+        n_src: list[int] = []
+        n_dst: list[int] = []
+        n_tag: list[int] = []
+        n_pg: list[str] = []
 
-        with (
-            common.StreamingParquetWriter(
-                nodes_path, NODES_SCHEMA
-            ) as node_writer,
-            common.StreamingParquetWriter(
-                edges_path, EDGES_SCHEMA
-            ) as edge_writer,
-        ):
-            stream = native.open_chakra_host_stream(
-                [str(path) for path in paths], ranks
-            )
-            for chunk in stream:
-                nodes_df, edges_df = common.chunk_to_graph_frames(
-                    chunk, NODES_SCHEMA, EDGES_SCHEMA
+        e_rank: list[int] = []
+        e_src: list[int] = []
+        e_dst: list[int] = []
+        e_kind: list[str] = []
+
+        for index, path in enumerate(sorted(artifact.paths)):
+            rank = common.infer_rank(path, index)
+            payload = orjson.loads(path.read_bytes())
+            for node in payload.get("nodes", ()):
+                node_id = _safe_int(node["id"], 0)
+                name = str(node.get("name", ""))
+                op_class, comm_type = _classify_host_op(name)
+                raw_dur = node.get("dur_us", node.get("duration_micros"))
+                duration_ns = max(0, _safe_duration_ns(raw_dur, default_us=1.0))
+                raw_bytes = node.get("comm_bytes", node.get("tensor_bytes"))
+                size_bytes = max(0, _safe_int(raw_bytes, 0))
+                default_src = rank if op_class == "comm_send" else -1
+                default_dst = rank if op_class == "comm_recv" else -1
+                src_rank = _safe_int(
+                    node.get("comm_src", node.get("src_rank")), default_src
                 )
-                traffic_acc.update(nodes_df)
-                node_writer.write_frame(nodes_df)
-                edge_writer.write_frame(edges_df)
+                dst_rank = _safe_int(
+                    node.get("comm_dst", node.get("dst_rank")), default_dst
+                )
+                message_tag = max(
+                    0, _safe_int(node.get("comm_tag", node.get("tag")), 0)
+                )
 
-        traffic = traffic_acc.finish(
-            TRAFFIC_SCHEMA, min_world_size=artifact.world_size
-        )
-        traffic_path = out_dir / "traffic.parquet"
-        traffic.write_parquet(traffic_path, compression="zstd")
-        return {
-            "nodes": nodes_path,
-            "edges": edges_path,
-            "traffic": traffic_path,
-        }
+                n_rank.append(rank)
+                n_id.append(node_id)
+                n_name.append(name)
+                n_op_class.append(op_class)
+                n_comm_type.append(comm_type)
+                n_dur.append(duration_ns)
+                n_size.append(size_bytes)
+                n_src.append(src_rank)
+                n_dst.append(dst_rank)
+                n_tag.append(message_tag)
+                n_pg.append(str(node.get("pg_name", "") or ""))
+
+                ctrl_deps = node.get("ctrl_deps") or ()
+                if isinstance(ctrl_deps, int):
+                    ctrl_deps = (ctrl_deps,)
+                for dep_id in ctrl_deps:
+                    e_rank.append(rank)
+                    e_src.append(int(dep_id))
+                    e_dst.append(node_id)
+                    e_kind.append("ctrl")
+
+                data_deps = node.get("data_deps") or ()
+                for dep_id in data_deps:
+                    e_rank.append(rank)
+                    e_src.append(int(dep_id))
+                    e_dst.append(node_id)
+                    e_kind.append("data")
+
+        count = len(n_id)
+        if count:
+            nodes = pl.DataFrame(
+                {
+                    "rank": np.asarray(n_rank, dtype=np.uint32),
+                    "node_id": np.asarray(n_id, dtype=np.uint64),
+                    "name": pl.Series(n_name, dtype=pl.String),
+                    "op_class": pl.Series(n_op_class, dtype=pl.String),
+                    "comm_type": pl.Series(n_comm_type, dtype=pl.String),
+                    "duration_ns": np.asarray(n_dur, dtype=np.uint64),
+                    "size_bytes": np.asarray(n_size, dtype=np.uint64),
+                    "src_rank": np.asarray(n_src, dtype=np.int32),
+                    "dst_rank": np.asarray(n_dst, dtype=np.int32),
+                    "message_tag": np.asarray(n_tag, dtype=np.uint32),
+                    "num_ops": np.zeros(count, dtype=np.uint64),
+                    "pg_name": pl.Series(n_pg, dtype=pl.String),
+                    "cpu": np.zeros(count, dtype=np.uint16),
+                    "nic": np.zeros(count, dtype=np.uint16),
+                },
+                schema=NODES_SCHEMA,
+            )
+        else:
+            nodes = pl.DataFrame(schema=NODES_SCHEMA)
+
+        if e_src:
+            edges = pl.DataFrame(
+                {
+                    "rank": np.asarray(e_rank, dtype=np.uint32),
+                    "src_id": np.asarray(e_src, dtype=np.uint64),
+                    "dst_id": np.asarray(e_dst, dtype=np.uint64),
+                    "dep_kind": pl.Series(e_kind, dtype=pl.String),
+                },
+                schema=EDGES_SCHEMA,
+            )
+        else:
+            edges = pl.DataFrame(schema=EDGES_SCHEMA)
+        return _write_tables(artifact, nodes, edges, out_dir)

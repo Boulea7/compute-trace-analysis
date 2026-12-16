@@ -370,7 +370,6 @@ def sync_waits(ctx: context.DataContext, options: dict[str, Any]) -> ir.Chart:
             ),
         ],
         max_cols=2,
-        meta={"skip_suitability": True},
     )
 
 

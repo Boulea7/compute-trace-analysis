@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import re
 
 DIRECTIONS = (
@@ -15,6 +16,7 @@ DIRECTIONS = (
 DIRECTION_NAMES = [name for name, _ in DIRECTIONS] + ["other"]
 
 
+@functools.lru_cache(maxsize=4096)
 def direction_of(name: str) -> str:
     """Names the direction of a copy from its kernel name.
 
