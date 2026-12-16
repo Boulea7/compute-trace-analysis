@@ -43,7 +43,8 @@ cta_profiles/
 /reports/
 /figures/
 tests/data_real/
-scripts/
+scripts/*
+!scripts/e2e/
 
 # Large binary profiler captures and trace dumps (never commit)
 *.nsys-rep
