@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0 - 2026-12-16
 
 ### Trace adapters and ingestion
 - Multi-format trace discovery, declarative YAML manifests (`compare --manifest`), and content-addressed Parquet caching with per-run in-memory table reuse (`cta.ingest`).

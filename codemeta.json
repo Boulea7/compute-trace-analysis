@@ -2,7 +2,7 @@
   "@context": "https://doi.org/10.5063/schema/codemeta-2.0",
   "@type": "SoftwareSourceCode",
   "name": "compute-trace-analysis",
-  "version": "1.0.0",
+  "version": "0.1.0",
   "description": "Cross-platform multi-trace and multi-aspect performance comparison framework for AI/HPC schedules and GPU profilers",
   "license": "https://spdx.org/licenses/GPL-2.0-only.html",
   "codeRepository": "https://github.com/cabhinaba3/compute-trace-analysis",

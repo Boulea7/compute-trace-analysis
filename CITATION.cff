@@ -2,8 +2,8 @@ cff-version: 1.2.0
 title: "CTA: Cross-Platform Multi-Trace and Multi-Aspect Performance Comparison Framework"
 message: "If you use CTA in academic research, please cite this software using the metadata below."
 type: software
-version: "1.0.0"
-date-released: "2026-11-12"
+version: "0.1.0"
+date-released: "2026-12-16"
 license: GPL-2.0-only
 repository-code: "https://github.com/cabhinaba3/compute-trace-analysis"
 url: "https://github.com/cabhinaba3/compute-trace-analysis"

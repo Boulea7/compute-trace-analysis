@@ -12,7 +12,7 @@ from typing import Any, TYPE_CHECKING
 
 # Single source of truth: read by hatch (see [tool.hatch.version] in
 # pyproject.toml).
-__version__ = "1.0.0"
+__version__ = "0.1.0"
 
 # Public name -> (module, attribute in that module).
 _LAZY: dict[str, tuple[str, str]] = {
