@@ -28,6 +28,7 @@ def _link_volumes(traffic: pl.DataFrame) -> pl.DataFrame:
     title="Rank-to-Rank Traffic Matrix & Topology Locality",
     required_formats=graph_tables.FORMATS,
     any_of_formats=True,
+    required_tables=("nodes", "edges", "traffic"),
 )
 class TrafficMatrixAspect(plugins.Aspect):
     """Compares the rank-to-rank traffic matrix and its hotspots.

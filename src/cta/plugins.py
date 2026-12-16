@@ -25,6 +25,7 @@ ENTRY_POINT_GROUP = "cta.plugins"
 T = TypeVar("T")
 TAdapter = TypeVar("TAdapter", bound=type)
 TAspect = TypeVar("TAspect", bound=type)
+TProfiler = TypeVar("TProfiler", bound=type)
 
 _entry_points_loaded = False
 
@@ -213,6 +214,8 @@ class Aspect(Protocol):
     required_formats: tuple[str, ...]
     any_of_formats: bool
     default_enabled: bool
+    required_tables: tuple[str, ...]
+    any_of_tables: bool
 
     def run(
         self,
@@ -233,11 +236,35 @@ class Aspect(Protocol):
         """
 
 
+class Profiler(Protocol):
+    """Wraps a profiler tool or in-process library and emits CTA tables.
+
+    See :mod:`cta.profiling.base` for the full subprocess, in-process and
+    sidecar lifecycle protocols.
+
+    Attributes:
+        name: Registered name of the profiler.
+        version: Profiler wrapper version.
+        modes: Supported execution modes (``"subprocess"``, ``"inprocess"``,
+            ``"sidecar"``).
+        description: Short one-line description shown in ``cta list``.
+    """
+
+    name: str
+    version: str
+    description: str
+
+    @property
+    def modes(self) -> Sequence[str]:
+        """Supported execution modes (subprocess, inprocess, sidecar)."""
+
+
 # Built-in adapters, in detection order: the first adapter whose ``detect``
 # accepts a file decides its format.
 ADAPTERS: Registry[TraceAdapter] = Registry(
     "trace format",
     (
+        "cta.adapters.cta.reader",
         "cta.adapters.chakra.reader",
         "cta.adapters.goal.reader",
         "cta.adapters.jax.reader",
@@ -258,6 +285,7 @@ ASPECTS: Registry[Aspect] = Registry(
         "cta.aspects.device.overlap",
         "cta.aspects.device.os_runtime",
         "cta.aspects.device.roofline",
+        "cta.aspects.device.cpu",
         "cta.aspects.distributed.critical_path",
         "cta.aspects.distributed.collectives",
         "cta.aspects.distributed.rank_skew",
@@ -266,6 +294,22 @@ ASPECTS: Registry[Aspect] = Registry(
         "cta.aspects.edge.layer_fusion",
         "cta.aspects.edge.energy",
         "cta.aspects.network",
+    ),
+)
+
+# Built-in wrapper profilers, in display order.
+PROFILERS: Registry[Profiler] = Registry(
+    "profiler",
+    (
+        "cta.profiling.profilers.nsys",
+        "cta.profiling.profilers.ncu",
+        "cta.profiling.profilers.tensorrt",
+        "cta.profiling.profilers.jtop",
+        "cta.profiling.profilers.kineto",
+        "cta.profiling.profilers.jax",
+        "cta.profiling.profilers.chakra",
+        "cta.profiling.profilers.cprofile",
+        "cta.profiling.profilers.perf",
     ),
 )
 
@@ -305,6 +349,8 @@ def register_aspect(
     required_formats: tuple[str, ...],
     any_of_formats: bool = False,
     default_enabled: bool = True,
+    required_tables: tuple[str, ...] = (),
+    any_of_tables: bool = False,
 ) -> Callable[[TAspect], TAspect]:
     """Returns a class decorator that registers a comparison aspect.
 
@@ -318,6 +364,11 @@ def register_aspect(
         any_of_formats: If True, the aspect needs at least one of
             ``required_formats`` rather than all of them.
         default_enabled: If False, the aspect only runs when requested.
+        required_tables: Bare canonical table names the aspect consumes; used
+            for table-based matching across canonical CTA bundles and raw
+            traces.
+        any_of_tables: If True, the aspect needs at least one of
+            ``required_tables`` rather than all of them.
 
     Returns:
         The decorator; it returns the class unchanged.
@@ -331,7 +382,42 @@ def register_aspect(
         instance.required_formats = required_formats
         instance.any_of_formats = any_of_formats
         instance.default_enabled = default_enabled
+        instance.required_tables = required_tables
+        instance.any_of_tables = any_of_tables
         ASPECTS.register(name, instance)
+        return cls
+
+    return decorator
+
+
+def register_profiler(
+    name: str,
+    *,
+    aliases: Iterable[str] = (),
+    version: str = "1.0",
+) -> Callable[[TProfiler], TProfiler]:
+    """Returns a class decorator that registers a wrapper profiler.
+
+    The decorator instantiates the class once, sets its ``name`` and
+    ``version`` attributes and stores it in ``PROFILERS`` under ``name``.
+
+    Args:
+        name: Profiler name to register under (e.g. ``"nsys"``).
+        aliases: Optional alternate names that resolve to ``name``.
+        version: Wrapper version, used when the class does not define one.
+
+    Returns:
+        The decorator; it returns the class unchanged.
+    """
+
+    def decorator(cls: TProfiler) -> TProfiler:
+        """Instantiates and registers ``cls``; returns it unchanged."""
+        instance = cls()
+        instance.name = name
+        instance.version = getattr(instance, "version", version)
+        if not hasattr(instance, "description"):
+            instance.description = ""
+        PROFILERS.register(name, instance, aliases=aliases)
         return cls
 
     return decorator

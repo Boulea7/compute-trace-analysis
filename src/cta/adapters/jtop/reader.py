@@ -40,7 +40,16 @@ _CPU_CORE_RE = re.compile(r"^CPU\d+$", re.IGNORECASE)
 
 # Power rail keys, in order of preference.
 _TOTAL_POWER_KEYS = ("Power TOT", "VDD_IN", "POM_5V_IN", "power_tot_mw")
-_GPU_POWER_KEYS = ("VDD_GPU_SOC", "Power GPU", "POM_5V_GPU", "VDD_GPU")
+_GPU_POWER_KEYS = (
+    "VDD_GPU_SOC",
+    "Power GPU",
+    "POM_5V_GPU",
+    "VDD_GPU",
+    # jetson-stats names each rail "Power <rail>".
+    "Power VDD_GPU_SOC",
+    "Power VDD_GPU",
+    "Power POM_5V_GPU",
+)
 
 
 def _parse_timestamps_to_seconds(raw_timestamps: list[Any]) -> np.ndarray:
@@ -141,11 +150,14 @@ def _samples_frame(records: list[dict[str, Any]], device: int) -> pl.DataFrame:
     power_gpu_w = np.zeros(num_samples, dtype=np.float64)
 
     for i, record in enumerate(records):
-        if cpu_core_keys:
-            core_util_sum = sum(
-                float(record.get(key, 0.0) or 0.0) for key in cpu_core_keys
-            )
-            cpu_util_pct[i] = core_util_sum / len(cpu_core_keys)
+        # A powered-down core reads "OFF" and does not count.
+        core_utils = [
+            float(record.get(key) or 0.0)
+            for key in cpu_core_keys
+            if record.get(key) != "OFF"
+        ]
+        if core_utils:
+            cpu_util_pct[i] = sum(core_utils) / len(core_utils)
         gpu_util = record.get("GPU", record.get("gpu_utilization", 0.0))
         gpu_util_pct[i] = float(gpu_util or 0.0)
         gpu_mem = record.get("gpu_memory_usage", record.get("GPU_MEM", 0.0))
@@ -181,7 +193,7 @@ def _samples_frame(records: list[dict[str, Any]], device: int) -> pl.DataFrame:
     )
 
 
-@plugins.register_adapter("jtop", version="1.2")
+@plugins.register_adapter("jtop", version="1.3")
 class JtopAdapter:
     """Reads jtop JSON telemetry exports into a ``samples`` table.
 
@@ -191,7 +203,7 @@ class JtopAdapter:
     """
 
     format_name = "jtop"
-    version = "1.2"
+    version = "1.3"
 
     def detect(self, path: pathlib.Path) -> bool:
         """Checks whether a file looks like a jtop JSON export.

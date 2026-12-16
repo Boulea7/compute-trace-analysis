@@ -112,7 +112,9 @@ def _findings_table(findings: list[pl.DataFrame]) -> pl.DataFrame:
 @plugins.register_aspect(
     "roofline",
     title="Nsight Compute Roofline, Utilization & Warp Stalls",
-    required_formats=("ncu",),
+    required_formats=("ncu", "cta"),
+    any_of_formats=True,
+    required_tables=("ncu_kernels",),
 )
 class RooflineAspect(plugins.Aspect):
     """Compares Nsight Compute utilisation, roofline position and stalls.
@@ -167,7 +169,14 @@ class RooflineAspect(plugins.Aspect):
             group_kernels: list[pl.DataFrame] = []
             group_findings: list[pl.DataFrame] = []
             for table_paths in tables[group.group_id]:
-                kernels = cache.read_table(table_paths["ncu.ncu_kernels"])
+                kernels_path = (
+                    table_paths.get("ncu.ncu_kernels")
+                    or table_paths.get("cta.ncu_kernels")
+                    or table_paths.get("ncu_kernels")
+                )
+                if kernels_path is None:
+                    continue
+                kernels = cache.read_table(kernels_path)
                 if kernels.is_empty():
                     continue
                 total_ns = float(kernels["duration_ns"].sum() or 0.0)
@@ -200,8 +209,13 @@ class RooflineAspect(plugins.Aspect):
                             flops / flops_duration_ns / 1e3
                         )
                 group_kernels.append(kernels)
-                if "ncu.ncu_findings" in table_paths:
-                    findings = cache.read_table(table_paths["ncu.ncu_findings"])
+                findings_path = (
+                    table_paths.get("ncu.ncu_findings")
+                    or table_paths.get("cta.ncu_findings")
+                    or table_paths.get("ncu_findings")
+                )
+                if findings_path is not None:
+                    findings = cache.read_table(findings_path)
                     if findings.height:
                         group_findings.append(findings)
 

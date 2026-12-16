@@ -8,11 +8,12 @@ import polars as pl
 
 from cta import models
 from cta import plugins
+from cta import table_schemas
 from cta.analysis import stats
 from cta.analysis import step_slicing
 from cta.ingest import cache
 
-_KERNEL_FORMATS = ("nsys", "kineto", "jax")
+_KERNEL_FORMATS = ("nsys", "kineto", "jax", "trtexec_timing", "cta")
 
 
 def with_scope_level(kernels: pl.DataFrame, depth: int | None) -> pl.DataFrame:
@@ -88,6 +89,7 @@ def _mean_over_trials(
     title="Kernel & Operator Family Diff",
     required_formats=_KERNEL_FORMATS,
     any_of_formats=True,
+    required_tables=("kernels",),
 )
 class KernelsAspect(plugins.Aspect):
     """Compares GPU kernel time by category, kernel, op family and scope.
@@ -142,8 +144,11 @@ class KernelsAspect(plugins.Aspect):
                     for candidate in _KERNEL_FORMATS
                     if f"{candidate}.kernels" in table_paths
                 )
-                steps_raw = cache.read_table(
-                    table_paths[f"{trace_format}.steps"]
+                steps_key = f"{trace_format}.steps"
+                steps_raw = (
+                    cache.read_table(table_paths[steps_key])
+                    if steps_key in table_paths
+                    else pl.DataFrame(schema=table_schemas.STEPS)
                 )
                 kernels_raw = cache.read_table(
                     table_paths[f"{trace_format}.kernels"]

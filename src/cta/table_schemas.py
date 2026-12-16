@@ -44,7 +44,15 @@ STEPS = pl.Schema(
     }
 )
 
-_DEFAULTS: dict[str, object] = {"rank": 0, "device": 0, "scope_path": ""}
+_DEFAULTS: dict[str, object] = {
+    "rank": 0,
+    "device": 0,
+    "scope_path": "",
+    "module": "",
+    "stack": "",
+    "calls": 0,
+    "samples": 0,
+}
 
 
 def conform(df: pl.DataFrame, schema: pl.Schema) -> pl.DataFrame:
@@ -140,5 +148,19 @@ NETWORK_OPS = pl.Schema(
         "start_ns": pl.Int64(),
         "end_ns": pl.Int64(),
         "duration_ns": pl.Int64(),
+    }
+)
+
+CPU_FUNCTIONS = pl.Schema(
+    {
+        "name": pl.String(),
+        "module": pl.String(),
+        "calls": pl.Int64(),
+        "self_ns": pl.Int64(),
+        "cum_ns": pl.Int64(),
+        "samples": pl.Int64(),
+        # Folded call stack "outer > ... > inner"; "" when unavailable.
+        "stack": pl.String(),
+        "rank": pl.Int32(),
     }
 )

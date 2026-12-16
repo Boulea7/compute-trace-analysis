@@ -23,6 +23,19 @@
       "email": "abhinabacr4@gmail.com"
     }
   ],
+  "contributor": [
+    {
+      "@type": "Person",
+      "givenName": "Abhinaba",
+      "familyName": "Chakraborty",
+      "url": "https://github.com/cabhinaba3"
+    },
+    {
+      "@type": "SoftwareApplication",
+      "name": "Claude",
+      "url": "https://github.com/claude"
+    }
+  ],
   "keywords": [
     "profiling",
     "performance-analysis",

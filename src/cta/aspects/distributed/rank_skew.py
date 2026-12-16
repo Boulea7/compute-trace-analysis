@@ -41,6 +41,7 @@ def _per_rank_load(nodes: pl.DataFrame) -> pl.DataFrame:
     title="Multi-Rank Load Balance & Straggler Skew",
     required_formats=graph_tables.FORMATS,
     any_of_formats=True,
+    required_tables=("nodes", "edges", "traffic"),
 )
 class RankSkewAspect(plugins.Aspect):
     """Compares load balance across ranks and straggler skew.

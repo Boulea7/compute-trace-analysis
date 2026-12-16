@@ -27,7 +27,7 @@ from cta.analysis import network
 _XPROF_HEAD_RE = re.compile(r'\{\s*"displayTimeUnit"\s*:\s*"ns"')
 
 
-@plugins.register_adapter("kineto", version="2.5")
+@plugins.register_adapter("kineto", version="2.6")
 class KinetoAdapter:
     """Reads PyTorch Profiler (Kineto) Chrome traces, one file per rank.
 
@@ -37,7 +37,7 @@ class KinetoAdapter:
     """
 
     format_name = "kineto"
-    version = "2.5"
+    version = "2.6"
 
     def detect(self, path: pathlib.Path) -> bool:
         """Returns whether a file looks like a Kineto Chrome trace.
@@ -144,6 +144,32 @@ def _shard_rank(columns: dict[str, Any], path: pathlib.Path, index: int) -> int:
     return common.infer_rank(path, index)
 
 
+def _steps_frame(
+    step_ids: Any, start_ns: Any, end_ns: Any, rank: int
+) -> pl.DataFrame:
+    """Builds the steps table of one rank."""
+    frame = pl.DataFrame(
+        {"step": step_ids, "start_ns": start_ns, "end_ns": end_ns}
+    ).with_columns(
+        (pl.col("end_ns") - pl.col("start_ns")).alias("duration_ns"),
+        pl.lit(rank).alias("rank"),
+    )
+    return table_schemas.conform(frame, table_schemas.STEPS)
+
+
+def _marked_steps(columns: dict[str, Any], rank: int) -> pl.DataFrame:
+    """Returns a shard's ``ProfilerStep#N`` ranges in start order."""
+    if not len(columns["step_id"]):
+        return pl.DataFrame(schema=table_schemas.STEPS)
+    order = np.argsort(columns["step_start"], kind="stable")
+    return _steps_frame(
+        columns["step_id"][order].astype(np.int32),
+        columns["step_start"][order],
+        columns["step_end"][order],
+        rank,
+    )
+
+
 def _ingest_shard(
     columns: dict[str, Any], rank: int, runtime_totals: dict[str, list[int]]
 ) -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame, pl.DataFrame]:
@@ -174,9 +200,10 @@ def _ingest_shard(
         totals[1] += calls
 
     if not len(columns["gpu_name"]):
+        # A CPU-only trace still has its ProfilerStep markers.
         return (
             pl.DataFrame(schema=table_schemas.KERNELS),
-            pl.DataFrame(schema=table_schemas.STEPS),
+            _marked_steps(columns, rank),
             pl.DataFrame(schema=table_schemas.NETWORK_OPS),
             pl.DataFrame(schema=table_schemas.RUNTIME_CALLS),
         )
@@ -270,10 +297,10 @@ def _ingest_shard(
         np.int64
     )
     if len(columns["step_id"]):
-        step_order = np.argsort(columns["step_start"], kind="stable")
-        step_ids = columns["step_id"][step_order].astype(np.int32)
-        step_start_ns = columns["step_start"][step_order]
-        step_end_ns = columns["step_end"][step_order]
+        steps = _marked_steps(columns, rank)
+        step_ids = steps["step"].to_numpy()
+        step_start_ns = steps["start_ns"].to_numpy()
+        step_end_ns = steps["end_ns"].to_numpy()
         # Latest step starting at or before each issue time (-1 if none).
         step_pos = np.searchsorted(step_start_ns, issue_ns, side="right") - 1
         safe_pos = np.maximum(0, step_pos)
@@ -281,27 +308,12 @@ def _ingest_shard(
         kernel_steps = np.where(is_in_step, step_ids[safe_pos], -1).astype(
             np.int32
         )
-        step_columns = {
-            "step": step_ids,
-            "start_ns": step_start_ns,
-            "end_ns": step_end_ns,
-            "duration_ns": step_end_ns - step_start_ns,
-        }
     else:
         # No ProfilerStep markers: the whole trace is step 0.
         kernel_steps = np.zeros(row_count, dtype=np.int32)
         trace_start_ns = int(gpu_start_ns.min())
         trace_end_ns = int(gpu_end_ns.max())
-        step_columns = {
-            "step": [0],
-            "start_ns": [trace_start_ns],
-            "end_ns": [trace_end_ns],
-            "duration_ns": [trace_end_ns - trace_start_ns],
-        }
-    steps = table_schemas.conform(
-        pl.DataFrame(step_columns).with_columns(pl.lit(rank).alias("rank")),
-        table_schemas.STEPS,
-    )
+        steps = _steps_frame([0], [trace_start_ns], [trace_end_ns], rank)
     kernels = table_schemas.conform(
         kernels.with_columns(pl.Series("step", kernel_steps, dtype=pl.Int32)),
         table_schemas.KERNELS,

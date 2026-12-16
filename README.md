@@ -23,6 +23,7 @@ The build reads optional environment variables `CTA_BUILD_JOBS` and `CTA_BUILD_D
 Command line:
 
 ```bash
+cta profile cprofile -o runs/v1 -- python train.py     # profile & convert into a CTA RunBundle
 cta inspect path/to/trace                              # show what CTA found in a trace or directory
 cta analyze path/to/trace --warmup-steps 2
 cta compare baseline.json.gz candidate.json.gz --labels Baseline,Candidate --warmup-steps 1
@@ -31,6 +32,15 @@ cta compare a b --gate "mean_step_ms:+5%"              # exit code 2 if a metric
 cta verify-equivalence trace_a trace_b                 # check traffic/DAG equivalence across formats
 cta plot path/to/trace --kind breakdown --format svg   # render static Matplotlib figures (needs `.[viz]`)
 ```
+
+With several GPUs, profile the launcher with nsys, or give each rank its own bundle and analyze the folder that holds them:
+
+```bash
+cta profile nsys -o runs/ddp -- torchrun --nproc_per_node 2 train.py
+torchrun --nproc_per_node 2 --no-python bash -c 'cta profile kineto -o "runs/ddp/rank$RANK" -- python train.py'
+```
+
+From the command line, Kineto and nsys can only split a run into steps if the script names them: `ProfilerStep#N` ranges for Kineto, NVTX ranges such as `step_3` for nsys.
 
 Add `--out-dir DIR --export markdown,csv,json,pdf` to write reports, and `--format json` to print one. `cta --help` and `cta <command> --help` list everything else.
 
@@ -45,11 +55,11 @@ df = report.to_polars("kernels", table="by_family")
 report.plot(kind="tornado", path="kernel_tornado.pdf")
 ```
 
-`cta.analyze(path)` takes a single trace.
+`cta.analyze(path)` takes a single trace. To capture and convert directly into a CTA `RunBundle`, use `with cta.profile("cprofile", out_dir="runs/v1") as prof:` or `cta.profile_command("nsys", ["python", "train.py"], out_dir="runs/gpu")`.
 
 ## Extending
 
-Trace formats, aspects, plot kinds and export formats are plugins, and the built-in ones register the same way as yours. Decorate a class or function with `cta.register_adapter`, `cta.register_aspect`, `cta.register_plot` or `cta.register_writer`, and make the module importable through the `cta.plugins` entry-point group:
+Trace formats, wrapper profilers, aspects, plot kinds and export formats are plugins, and the built-in ones register the same way as yours. Decorate a class or function with `cta.register_adapter`, `cta.register_profiler`, `cta.register_aspect`, `cta.register_plot` or `cta.register_writer`, and make the module importable through the `cta.plugins` entry-point group:
 
 ```toml
 [project.entry-points."cta.plugins"]
@@ -73,7 +83,8 @@ compute-trace-analysis/
     table_schemas.py        the tables several adapters write and many readers use
     gating.py, diagnosis.py regression gates and bottleneck regimes
     ingest/                 trace discovery, manifests and the Parquet cache
-    adapters/<format>/      one package per trace format (Chakra, GOAL, Kineto, nsys, ncu, JAX, trtexec, jtop)
+    profiling/              wrapper profilers (nsys, ncu, tensorrt, jtop, kineto, jax, chakra, cprofile, perf) and TraceRecorder
+    adapters/<format>/      one package per trace format (cta, Chakra, GOAL, Kineto, nsys, ncu, JAX, trtexec, jtop)
     analysis/               kernel-name alignment, intervals, step slicing, DAGs, statistics
     aspects/                device, distributed, edge and network comparisons
     export/                 Markdown, JSON, CSV and Matplotlib figures; the terminal view
@@ -100,6 +111,11 @@ Before pushing, run the same checks as CI:
 ```
 
 Add a test for a change in behaviour and a line under "Unreleased" in `CHANGELOG.md`. Cython extensions under `src/cta/` are compiled by `pip install`; rebuild with `pip install -e .` after changing `.pyx` files.
+
+## Contributors
+
+- [Abhinaba Chakraborty](https://github.com/cabhinaba3), author and maintainer
+- [Claude](https://github.com/claude), Anthropic's AI model
 
 ## License
 

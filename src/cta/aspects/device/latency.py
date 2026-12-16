@@ -18,6 +18,7 @@ from cta.analysis import step_slicing
     title="End-to-End Latency, Tail Percentiles & Throughput",
     required_formats=step_slicing.TIMELINE_FORMATS,
     any_of_formats=True,
+    required_tables=("steps",),
 )
 class LatencyAspect(plugins.Aspect):
     """Compares step latency percentiles, throughput and CUDA runtime time.

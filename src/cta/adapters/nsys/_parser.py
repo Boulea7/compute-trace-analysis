@@ -99,6 +99,7 @@ def _read_events(
     np.ndarray,
     np.ndarray,
     list[int | None],
+    np.ndarray,
 ]:
     """Reads GPU kernels, memcpys and memsets in table order."""
     name_map: dict[str, int] = {}
@@ -111,6 +112,7 @@ def _read_events(
     streams = array.array("q")
     devices = array.array("q")
     correlations: list[int | None] = []
+    processes = array.array("q")
 
     conn = _open_ro(path)
     try:
@@ -123,7 +125,8 @@ def _read_events(
                 f"SELECT t.{name_col}, t.start, t.end, "
                 f"{_col_or(cols, 'deviceId', '0')}, "
                 f"{_col_or(cols, 'streamId', '0')}, "
-                f"{_col_or(cols, 'correlationId', '-1')} "
+                f"{_col_or(cols, 'correlationId', '-1')}, "
+                f"{_col_or(cols, 'globalPid', 'NULL')} "
                 "FROM CUPTI_ACTIVITY_KIND_KERNEL t WHERE t.end > t.start"
             )
             id_to_code_cat: dict[Any, tuple[int, int]] = {}
@@ -132,7 +135,7 @@ def _read_events(
                 batch = cur.fetchmany(_FETCH_CHUNK)
                 if not batch:
                     break
-                for raw_id, start, end, dev, stream, corr in batch:
+                for raw_id, start, end, dev, stream, corr, owner in batch:
                     hit = id_to_code_cat.get(raw_id)
                     if hit is None:
                         resolved = (
@@ -162,6 +165,7 @@ def _read_events(
                     streams.append(int(stream or 0))
                     devices.append(int(dev or 0))
                     correlations.append(None if corr is None else int(corr))
+                    processes.append(_process_id(owner))
 
         if "CUPTI_ACTIVITY_KIND_MEMCPY" in tables:
             cols = _columns_of(conn, "CUPTI_ACTIVITY_KIND_MEMCPY")
@@ -170,7 +174,8 @@ def _read_events(
                 f"{_col_or(cols, 'bytes', '0')}, "
                 f"{_col_or(cols, 'deviceId', '0')}, "
                 f"{_col_or(cols, 'streamId', '0')}, "
-                f"{_col_or(cols, 'correlationId', '-1')} "
+                f"{_col_or(cols, 'correlationId', '-1')}, "
+                f"{_col_or(cols, 'globalPid', 'NULL')} "
                 "FROM CUPTI_ACTIVITY_KIND_MEMCPY t WHERE t.end > t.start"
             )
             cur = conn.execute(sql)
@@ -178,7 +183,7 @@ def _read_events(
                 batch = cur.fetchmany(_FETCH_CHUNK)
                 if not batch:
                     break
-                for kind, start, end, nbytes, dev, stream, corr in batch:
+                for kind, start, end, nbytes, dev, stream, corr, owner in batch:
                     label = _MEMCPY_NAMES.get(int(kind or 0), "Memcpy_Other")
                     name_codes.append(_intern(name_map, names, label))
                     categories.append(2)
@@ -188,6 +193,7 @@ def _read_events(
                     streams.append(int(stream or 0))
                     devices.append(int(dev or 0))
                     correlations.append(None if corr is None else int(corr))
+                    processes.append(_process_id(owner))
 
         if "CUPTI_ACTIVITY_KIND_MEMSET" in tables:
             cols = _columns_of(conn, "CUPTI_ACTIVITY_KIND_MEMSET")
@@ -196,7 +202,8 @@ def _read_events(
                 f"{_col_or(cols, 'bytes', '0')}, "
                 f"{_col_or(cols, 'deviceId', '0')}, "
                 f"{_col_or(cols, 'streamId', '0')}, "
-                f"{_col_or(cols, 'correlationId', '-1')} "
+                f"{_col_or(cols, 'correlationId', '-1')}, "
+                f"{_col_or(cols, 'globalPid', 'NULL')} "
                 "FROM CUPTI_ACTIVITY_KIND_MEMSET t WHERE t.end > t.start"
             )
             memset_code: int | None = None
@@ -205,7 +212,7 @@ def _read_events(
                 batch = cur.fetchmany(_FETCH_CHUNK)
                 if not batch:
                     break
-                for start, end, nbytes, dev, stream, corr in batch:
+                for start, end, nbytes, dev, stream, corr, owner in batch:
                     if memset_code is None:
                         memset_code = _intern(name_map, names, "Memset")
                     name_codes.append(memset_code)
@@ -216,6 +223,7 @@ def _read_events(
                     streams.append(int(stream or 0))
                     devices.append(int(dev or 0))
                     correlations.append(None if corr is None else int(corr))
+                    processes.append(_process_id(owner))
     finally:
         conn.close()
 
@@ -229,12 +237,25 @@ def _read_events(
         _arr_to_np(streams, np.int64),
         _arr_to_np(devices, np.int64),
         correlations,
+        _arr_to_np(processes, np.int64),
     )
 
 
-def _read_launches(path: str, tables: set[str]) -> dict[int, tuple[float, int]]:
-    """Reads first-seen launch ``(start_ns, globalTid)`` per correlationId."""
-    launches: dict[int, tuple[float, int]] = {}
+def _process_id(global_id: int | None) -> int:
+    """Returns the process id in a ``globalPid``/``globalTid``, -1 if none."""
+    return -1 if global_id is None else (global_id >> 24) & 0xFFFFFF
+
+
+def _read_launches(
+    path: str, tables: set[str]
+) -> dict[tuple[int, int], tuple[float, int]]:
+    """Reads first-seen launch ``(start_ns, globalTid)`` per activity.
+
+    CUDA numbers correlation ids per process, so the key is
+    ``(process id, correlationId)``. The first launch of an id is also kept
+    under process -1, for exports whose activities name no process.
+    """
+    launches: dict[tuple[int, int], tuple[float, int]] = {}
     if "CUPTI_ACTIVITY_KIND_RUNTIME" not in tables:
         return launches
     conn = _open_ro(path)
@@ -253,11 +274,12 @@ def _read_launches(path: str, tables: set[str]) -> dict[int, tuple[float, int]]:
                 break
             for corr, tid, start in batch:
                 cid = int(corr)
-                if cid not in launches:
-                    launches[cid] = (
-                        math.nan if start is None else float(start),
-                        -1 if tid is None else int(tid),
-                    )
+                launch = (
+                    math.nan if start is None else float(start),
+                    -1 if tid is None else int(tid),
+                )
+                launches.setdefault((_process_id(tid), cid), launch)
+                launches.setdefault((-1, cid), launch)
     finally:
         conn.close()
     return launches
@@ -529,6 +551,7 @@ def read_nsys(path: str) -> dict[str, Any]:
         gpu_stream,
         gpu_device,
         correlations,
+        gpu_process,
     ) = events
 
     n = len(gpu_name)
@@ -538,8 +561,8 @@ def read_nsys(path: str) -> dict[str, Any]:
         launch_ns_buf = array.array("d")
         launch_th_buf = array.array("q")
         get_launch = launches.get
-        for corr in correlations:
-            hit = None if corr is None else get_launch(corr)
+        for owner, corr in zip(gpu_process.tolist(), correlations, strict=True):
+            hit = None if corr is None else get_launch((owner, corr))
             if hit is None:
                 launch_ns_buf.append(math.nan)
                 launch_th_buf.append(-1)
@@ -558,6 +581,7 @@ def read_nsys(path: str) -> dict[str, Any]:
         "gpu_bytes": gpu_bytes,
         "gpu_stream": gpu_stream,
         "gpu_device": gpu_device,
+        "gpu_process": gpu_process,
         "gpu_launch_ns": gpu_launch_ns,
         "gpu_launch_thread": gpu_launch_thread,
         "nvtx_texts": nvtx[0],

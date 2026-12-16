@@ -18,8 +18,10 @@ _LOW_PRECISIONS = ["INT8", "FP8", "FP16", "BF16"]
 @plugins.register_aspect(
     "layer_fusion",
     title="TensorRT Layer Timing, Fusion & Precision Mix",
-    required_formats=("trtexec_profile", "trtexec_engine"),
+    required_formats=("trtexec_profile", "trtexec_engine", "cta"),
     any_of_formats=True,
+    required_tables=("trt_profile", "trt_engine"),
+    any_of_tables=True,
 )
 class LayerFusionAspect(plugins.Aspect):
     """Compares TensorRT layer time, layer fusion and precision mix.
@@ -69,16 +71,24 @@ class LayerFusionAspect(plugins.Aspect):
             trial_layers: list[pl.DataFrame] = []
             trial_precisions: list[pl.DataFrame] = []
             for table_paths in tables[group.group_id]:
-                has_profile = "trtexec_profile.trt_profile" in table_paths
-                has_engine = "trtexec_engine.trt_engine" in table_paths
+                profile_path = (
+                    table_paths.get("trtexec_profile.trt_profile")
+                    or table_paths.get("cta.trt_profile")
+                    or table_paths.get("trt_profile")
+                )
+                engine_path = (
+                    table_paths.get("trtexec_engine.trt_engine")
+                    or table_paths.get("cta.trt_engine")
+                    or table_paths.get("trt_engine")
+                )
                 profile_layers = (
-                    cache.read_table(table_paths["trtexec_profile.trt_profile"])
-                    if has_profile
+                    cache.read_table(profile_path)
+                    if profile_path is not None
                     else pl.DataFrame()
                 )
                 engine_layers = (
-                    cache.read_table(table_paths["trtexec_engine.trt_engine"])
-                    if has_engine
+                    cache.read_table(engine_path)
+                    if engine_path is not None
                     else pl.DataFrame()
                 )
 

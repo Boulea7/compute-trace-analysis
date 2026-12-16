@@ -7,6 +7,7 @@ the SDK and the CLI, and parsing of storage and data-op nodes.
 
 from __future__ import annotations
 
+import json
 import pathlib
 from typing import Any
 
@@ -16,6 +17,7 @@ from typer import testing
 
 import cta
 from cta import models
+from cta import plugins
 from cta.cli import app as cli_app
 from tests._fixtures import chakra
 from tests._fixtures import goal
@@ -240,3 +242,132 @@ def test_chakra_storage_and_data_op_nodes(tmp_path: pathlib.Path) -> None:
     assert nodes_by_name["bio"]["size_bytes"] == 8 * 512
     assert nodes_by_name["ckpt"]["op_class"] == "data_op"
     assert edges.height == 1
+
+
+def test_self_dependency_does_not_leave_the_graph_unordered(
+    tmp_path: pathlib.Path,
+) -> None:
+    # PyTorch's observer records its process root as its own parent.
+    nodes = [
+        {"id": 1, "name": "root", "ctrl_deps": 1},
+        {"id": 2, "name": "aten::add", "ctrl_deps": 1},
+        {"id": 3, "name": "aten::mul", "ctrl_deps": 2},
+    ]
+    trace = tmp_path / "host_execution_trace.json"
+    trace.write_text(
+        json.dumps({"schema": "1.1.1-chakra.0.0.4", "nodes": nodes})
+    )
+    tables = plugins.ADAPTERS["chakra_host"].ingest(
+        models.TraceArtifact(format="chakra_host", paths=(trace,)),
+        tmp_path / "out",
+    )
+    edges = pl.read_parquet(tables["edges"])
+    assert edges.select("src_id", "dst_id").rows() == [(1, 2), (2, 3)]
+
+
+def _tensor(numel: int, itemsize: int = 4) -> list[Any]:
+    return [1, 2, 0, numel, itemsize, "cuda:0"]
+
+
+def _host_node(
+    node_id: int, name: str, args: list[Any], outputs: list[Any] | None = None
+) -> dict[str, Any]:
+    return {
+        "id": node_id,
+        "name": name,
+        "ctrl_deps": 1,
+        "inputs": {"values": args},
+        "outputs": {"values": outputs or []},
+    }
+
+
+def test_real_pytorch_collectives_are_sized_and_counted_once(
+    tmp_path: pathlib.Path,
+) -> None:
+    # The record shapes PyTorch's observer writes for NCCL and Gloo.
+    nodes = [
+        _host_node(2, "c10d::allreduce_", [[_tensor(1000)], "<Object>", 0]),
+        _host_node(3, "nccl:all_reduce", [_tensor(1000)]),
+        _host_node(4, "c10d::broadcast_", [[_tensor(64, 8)], "<Object>", 0]),
+        _host_node(5, "nccl:broadcast", [_tensor(64, 8)]),
+        _host_node(
+            6,
+            "c10d::allgather_",
+            [[[_tensor(10), _tensor(10)]], [_tensor(10)], "<Object>"],
+        ),
+        _host_node(7, "nccl:all_gather", [_tensor(10)]),
+        # A second backend record with no dispatcher twin stays counted.
+        _host_node(8, "nccl:all_reduce", [_tensor(500)]),
+        # Tensor ops that merely share a name with a collective.
+        _host_node(9, "aten::broadcast_to", [_tensor(1000)]),
+        _host_node(10, "aten::index_reduce", [_tensor(1000)]),
+    ]
+    trace = tmp_path / "host_execution_trace_rank0.json"
+    trace.write_text(
+        json.dumps({"schema": "1.1.1-chakra.0.0.4", "nodes": nodes})
+    )
+    tables = plugins.ADAPTERS["chakra_host"].ingest(
+        models.TraceArtifact(
+            format="chakra_host", paths=(trace,), world_size=2
+        ),
+        tmp_path / "out",
+    )
+    table = pl.read_parquet(tables["nodes"])
+    comm = table.filter(pl.col("op_class") == "comm_coll")
+    assert comm.select("name", "comm_type", "size_bytes").rows() == [
+        ("c10d::allreduce_", "ALL_REDUCE", 4000),
+        ("c10d::broadcast_", "BROADCAST", 512),
+        ("c10d::allgather_", "ALL_GATHER", 80),
+        ("nccl:all_reduce", "ALL_REDUCE", 2000),
+    ]
+    assert table.filter(pl.col("name").str.starts_with("aten::"))[
+        "op_class"
+    ].to_list() == ["compute", "compute"]
+    traffic = pl.read_parquet(tables["traffic"])
+    # Ring with 2 ranks: all-reduce sends B, the others B / 2.
+    assert traffic["total_bytes"].to_list() == [4000 + 2000 + 256 + 40]
+
+
+def test_real_pytorch_point_to_point_is_sized_and_has_a_peer(
+    tmp_path: pathlib.Path,
+) -> None:
+    def _with_schema(node: dict[str, Any], peer: str) -> dict[str, Any]:
+        schema = (
+            f"c10d::op(Tensor[] tensors, pg.ProcessGroup process_group, "
+            f"int {peer}, int tag) -> Work"
+        )
+        return {**node, "attrs": [{"name": "op_schema", "value": schema}]}
+
+    nodes = [
+        _with_schema(
+            _host_node(2, "c10d::send", [[_tensor(1000)], "<Object>", 1, 7]),
+            "dst",
+        ),
+        _host_node(3, "gloo:send", [_tensor(1000)]),
+        _with_schema(
+            _host_node(4, "c10d::recv_", [[_tensor(10)], "<Object>", 1, 9]),
+            "src",
+        ),
+        _host_node(5, "gloo:recv", [_tensor(10)]),
+    ]
+    trace = tmp_path / "host_execution_trace_rank0.json"
+    trace.write_text(
+        json.dumps({"schema": "1.1.1-chakra.0.0.4", "nodes": nodes})
+    )
+    tables = plugins.ADAPTERS["chakra_host"].ingest(
+        models.TraceArtifact(
+            format="chakra_host", paths=(trace,), world_size=2
+        ),
+        tmp_path / "out",
+    )
+    comm = pl.read_parquet(tables["nodes"]).filter(
+        pl.col("op_class").str.starts_with("comm_")
+    )
+    assert comm.select(
+        "name", "size_bytes", "src_rank", "dst_rank", "message_tag"
+    ).rows() == [
+        ("c10d::send", 4000, 0, 1, 7),
+        ("c10d::recv_", 40, 1, 0, 9),
+    ]
+    traffic = pl.read_parquet(tables["traffic"])
+    assert traffic.rows() == [(0, 1, 1, 4000)]

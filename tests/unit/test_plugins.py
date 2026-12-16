@@ -52,5 +52,18 @@ def test_unknown_names_raise_with_the_closest_match() -> None:
 
 
 def test_builtin_registries_list_every_builtin_plugin() -> None:
-    assert {"chakra", "goal", "kineto", "nsys"} <= set(plugins.ADAPTERS)
-    assert {"latency", "kernels", "critical_path"} <= set(plugins.ASPECTS)
+    assert {"cta", "chakra", "goal", "kineto", "nsys"} <= set(plugins.ADAPTERS)
+    assert {"latency", "kernels", "cpu", "critical_path"} <= set(
+        plugins.ASPECTS
+    )
+    assert {
+        "nsys",
+        "ncu",
+        "tensorrt",
+        "jtop",
+        "kineto",
+        "jax",
+        "chakra",
+        "cprofile",
+        "perf",
+    } <= set(plugins.PROFILERS)

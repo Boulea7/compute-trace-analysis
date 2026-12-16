@@ -76,8 +76,50 @@ def ingest_group_tables(
     return tables_by_group
 
 
+def common_tables(
+    tables: dict[str, list[dict[str, pathlib.Path]]],
+) -> set[str]:
+    """Returns bare table names present in every trial of every group."""
+    trial_table_sets = [
+        {key for key in trial_tables if "." not in key}
+        for group_trials in tables.values()
+        for trial_tables in group_trials
+    ]
+    if not trial_table_sets:
+        return set()
+    return set.intersection(*trial_table_sets)
+
+
+def _format_matches(
+    formats: set[str],
+    required_formats: tuple[str, ...],
+    any_of_formats: bool,
+) -> bool:
+    """Returns whether ``formats`` satisfies an aspect's format requirement."""
+    required = set(required_formats)
+    if any_of_formats:
+        return bool(formats & required)
+    return required.issubset(formats)
+
+
+def _tables_match(
+    available_tables: set[str],
+    required_tables: tuple[str, ...],
+    any_of_tables: bool,
+) -> bool:
+    """Returns whether ``available_tables`` satisfies an aspect's tables."""
+    required = set(required_tables)
+    if any_of_tables:
+        return bool(available_tables & required)
+    return required.issubset(available_tables)
+
+
 def select_aspects(
-    common_formats: set[str], requested: tuple[str, ...] | None
+    common_formats: set[str],
+    requested: tuple[str, ...] | None,
+    *,
+    group_formats: Sequence[set[str]] | None = None,
+    shared_tables: set[str] | None = None,
 ) -> list[str]:
     """Returns the registered aspects to run, in registration order."""
     selected: list[str] = []
@@ -86,12 +128,27 @@ def select_aspects(
             continue
         if requested is None and not aspect.default_enabled:
             continue
-        required = set(aspect.required_formats)
-        is_applicable = (
-            bool(common_formats & required)
-            if aspect.any_of_formats
-            else required.issubset(common_formats)
-        )
+        req_tables = getattr(aspect, "required_tables", ())
+        any_tables = getattr(aspect, "any_of_tables", False)
+        if shared_tables is not None and req_tables:
+            per_group = group_formats or (common_formats,)
+            formats_ok = all(
+                _format_matches(
+                    g_formats,
+                    aspect.required_formats,
+                    aspect.any_of_formats,
+                )
+                for g_formats in per_group
+            )
+            is_applicable = formats_ok and _tables_match(
+                shared_tables, req_tables, any_tables
+            )
+        else:
+            is_applicable = _format_matches(
+                common_formats,
+                aspect.required_formats,
+                aspect.any_of_formats,
+            )
         if is_applicable:
             selected.append(name)
     if requested is not None:
@@ -100,6 +157,11 @@ def select_aspects(
             raise ValueError(
                 f"Requested aspects {missing} not applicable to "
                 f"common formats {sorted(common_formats)}"
+                + (
+                    f" and common tables {sorted(shared_tables)}"
+                    if shared_tables is not None
+                    else ""
+                )
             )
     return selected
 
@@ -114,20 +176,36 @@ def run_comparison(
     config = config or models.AnalysisConfig()
     group_tuple = tuple(groups)
     common_formats = set.intersection(*(g.formats for g in group_tuple))
-    if not common_formats:
-        formats_by_group = {
-            group.label: sorted(group.formats) for group in group_tuple
-        }
-        raise ValueError(
-            "Traces share no supported/common trace format. "
-            f"Found: {formats_by_group}"
-        )
+    per_group_formats = [g.formats for g in group_tuple]
 
     store = cache.CacheStore(config.cache_dir)
     results: dict[str, models.AspectResult] = {}
     with cache.table_session():
         tables = ingest_group_tables(group_tuple, store)
-        aspect_names = select_aspects(common_formats, config.aspects)
+        shared_tables = common_tables(tables)
+        aspect_names = select_aspects(
+            common_formats,
+            config.aspects,
+            group_formats=per_group_formats,
+            shared_tables=shared_tables,
+        )
+        if not common_formats and not aspect_names:
+            formats_by_group = {
+                group.label: sorted(group.formats) for group in group_tuple
+            }
+            raise ValueError(
+                "Traces share no supported/common trace format. "
+                f"Found: {formats_by_group}"
+            )
+        if not aspect_names and config.aspects is None:
+            formats_by_group = {
+                group.label: sorted(group.formats) for group in group_tuple
+            }
+            raise ValueError(
+                "Traces share no compatible tables for analysis. "
+                f"Found formats: {formats_by_group}, "
+                f"common tables: {sorted(shared_tables)}"
+            )
         aspects_to_run = [
             (name, plugins.ASPECTS[name]) for name in aspect_names
         ]

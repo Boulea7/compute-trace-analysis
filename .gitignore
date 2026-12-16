@@ -39,10 +39,12 @@ htmlcov/
 
 # CTA local caches, generated outputs and local-only fixtures/scripts
 .cta_cache/
+cta_profiles/
 /reports/
 /figures/
 tests/data_real/
-scripts/
+scripts/*
+!scripts/e2e/
 
 # Large binary profiler captures and trace dumps (never commit)
 *.nsys-rep

@@ -19,7 +19,9 @@ _POLL_CALL_PATTERN = "sleep|poll|epoll|select|wait"
 @plugins.register_aspect(
     "os_runtime",
     title="OS Runtime Lock & Thread Contention",
-    required_formats=("nsys",),
+    required_formats=("nsys", "cta"),
+    any_of_formats=True,
+    required_tables=("osrt",),
 )
 class OsRuntimeAspect(plugins.Aspect):
     """Compares host OS-runtime call time, lock waits and sleeps/polls.
@@ -62,7 +64,14 @@ class OsRuntimeAspect(plugins.Aspect):
             }
             trial_calls: list[pl.DataFrame] = []
             for table_paths in tables[group.group_id]:
-                osrt_calls = cache.read_table(table_paths["nsys.osrt"])
+                osrt_path = (
+                    table_paths.get("nsys.osrt")
+                    or table_paths.get("cta.osrt")
+                    or table_paths.get("osrt")
+                )
+                if osrt_path is None:
+                    continue
+                osrt_calls = cache.read_table(osrt_path)
                 if osrt_calls.is_empty():
                     continue
                 metric_values["total_osrt_ms"].append(

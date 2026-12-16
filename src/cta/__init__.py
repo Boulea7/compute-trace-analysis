@@ -20,6 +20,8 @@ _LAZY: dict[str, tuple[str, str]] = {
     "analyze": ("cta.api", "analyze"),
     "compare": ("cta.api", "compare"),
     "inspect_trace": ("cta.api", "inspect_trace"),
+    "profile": ("cta.profiling.runner", "profile"),
+    "profile_command": ("cta.profiling.runner", "profile_command"),
     "run_comparison": ("cta.engine", "run_comparison"),
     "verify_chakra_goal_equivalence": (
         "cta.aspects.distributed.equivalence",
@@ -39,14 +41,19 @@ _LAZY: dict[str, tuple[str, str]] = {
         "EquivalenceVerdict",
     ),
     "GateViolation": ("cta.models", "GateViolation"),
+    "ProfileCommandError": ("cta.profiling.base", "ProfileCommandError"),
+    "ProfileResult": ("cta.profiling.base", "ProfileResult"),
+    "ProfilerContext": ("cta.profiling.base", "ProfilerContext"),
     "Report": ("cta.models", "Report"),
     "RunBundle": ("cta.models", "RunBundle"),
     "TraceArtifact": ("cta.models", "TraceArtifact"),
+    "TraceRecorder": ("cta.profiling.recorder", "TraceRecorder"),
     "TrialGroup": ("cta.models", "TrialGroup"),
     # Extension points (see cta.plugins).
     "register_adapter": ("cta.plugins", "register_adapter"),
     "register_aspect": ("cta.plugins", "register_aspect"),
     "register_plot": ("cta.viz.registry", "register_plot"),
+    "register_profiler": ("cta.plugins", "register_profiler"),
     "register_writer": ("cta.export.writers", "register_writer"),
 }
 
@@ -55,6 +62,8 @@ __all__ = [
     "analyze",
     "compare",
     "inspect_trace",
+    "profile",
+    "profile_command",
     "run_comparison",
     "verify_chakra_goal_equivalence",
     "detect_format",
@@ -66,13 +75,18 @@ __all__ = [
     "BottleneckShift",
     "EquivalenceVerdict",
     "GateViolation",
+    "ProfileCommandError",
+    "ProfileResult",
+    "ProfilerContext",
     "Report",
     "RunBundle",
     "TraceArtifact",
+    "TraceRecorder",
     "TrialGroup",
     "register_adapter",
     "register_aspect",
     "register_plot",
+    "register_profiler",
     "register_writer",
 ]
 
@@ -100,6 +114,13 @@ if TYPE_CHECKING:
     from cta.models import TrialGroup
     from cta.plugins import register_adapter
     from cta.plugins import register_aspect
+    from cta.plugins import register_profiler
+    from cta.profiling.base import ProfileCommandError
+    from cta.profiling.base import ProfilerContext
+    from cta.profiling.base import ProfileResult
+    from cta.profiling.recorder import TraceRecorder
+    from cta.profiling.runner import profile
+    from cta.profiling.runner import profile_command
     from cta.viz.registry import register_plot
 
 

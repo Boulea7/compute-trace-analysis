@@ -4,18 +4,21 @@
 
 ### Trace adapters and ingestion
 - Multi-format trace discovery, declarative YAML manifests (`compare --manifest`), and content-addressed Parquet caching with per-run in-memory table reuse (`cta.ingest`).
-- Distributed graph adapters: Chakra-ET (`.et` protobuf shards and host execution trace JSON, including `STORAGE_NODE`, `DATA_OP_NODE`, and `pg_name` attributes) and GOAL (`.goal` text and SPCL `.bin` binary schedules with per-node `cpu` and `nic` metadata).
+- Distributed graph adapters: Chakra-ET (`.et` protobuf shards and host execution trace JSON, including `STORAGE_NODE`, `DATA_OP_NODE`, and `pg_name` attributes; PyTorch host traces take message sizes and peers from their recorded arguments and count each collective or send once) and GOAL (`.goal` text and SPCL `.bin` binary schedules with per-node `cpu` and `nic` metadata).
 - GPU timeline and kernel adapters:
-  - PyTorch Profiler / Kineto (`.json`, `.json.gz`) with per-rank clocks, device IDs, launching-thread CPU scope and `ProfilerStep#N` attribution, `runtime_calls`, and NCCL `network_ops`.
-  - NVIDIA Nsight Systems (`.sqlite`, `.nsys-rep`) across multi-rank bundles and multi-GPU devices, ingesting kernels, memcpy/memset, CUDA runtime calls, NVTX step/scope ranges, OS runtime events, GPU metrics, and NCCL/MPI/UCX `network_ops`.
+  - PyTorch Profiler / Kineto (`.json`, `.json.gz`) with per-rank clocks, device IDs, launching-thread CPU scope and `ProfilerStep#N` attribution, `runtime_calls`, and NCCL `network_ops`; CPU-only traces keep their steps.
+  - NVIDIA Nsight Systems (`.sqlite`, `.nsys-rep`) across multi-rank bundles and multi-GPU devices, ingesting kernels, memcpy/memset, CUDA runtime calls, NVTX step/scope ranges, OS runtime events, GPU metrics, and NCCL/MPI/UCX `network_ops`; a report holding several rank processes (`nsys profile -- torchrun`) is split into ranks, numbered by GPU, with kernel launches matched per process.
   - JAX / XProf (`.trace.json.gz`, `perfetto_trace.json.gz`, `.xplane.pb[.gz]`, `.pftrace[.gz]`) with `StepTraceAnnotation` step slicing, launching-thread correlation, HLO op scopes, and device/host runtime tables.
   - NVIDIA Nsight Compute (`.ncu-rep`, `.ncu-repz` via optional `[ncu]` extra, or `.csv` with unit-row parsing) extracting achieved FLOPs, DRAM traffic, roofline points, issue-stall shares, and guided-analysis `ncu_findings`.
-- Edge and inference adapters: TensorRT `trtexec` timing/layer JSON and Jetson `jtop` power/energy telemetry.
+- Edge and inference adapters: TensorRT `trtexec` timing/layer JSON and Jetson `jtop` power/energy telemetry. Timing exports get the kernel comparison (host-to-device, compute, device-to-host), as their `cta profile` bundles do.
+- Canonical CTA Parquet `RunBundle` adapter (`cta`, `cta_profile.json` + `tables/*.parquet`) with raw-directory deduplication and full table-based cross-profiler / bundle-vs-raw interoperability in `cta.compare`.
+- Wrapper profiler subsystem (`cta.profiling`) with CLI (`cta profile`) and Python SDK (`cta.profile`, `cta.profile_command`, `cta.register_profiler`, `cta.TraceRecorder`, `cta.ProfileResult`, `cta.ProfilerContext`), pluggable `PROFILERS` registry shown in `cta list`, optional `--sidecar` co-collection, `--keep-raw`, `--opt key=value`, `--arg` passthrough, and clean discard-on-failure semantics.
+- Built-in wrapper profilers: `nsys`, `ncu`, `tensorrt` (`trtexec`/`trt`), `jtop` (sidecar/standalone), `kineto`, `jax`, `chakra`, `cprofile`, and `perf`.
 - Consistent analysis filters across formats: `--ranks`, `--devices`, `--warmup-steps`, `--max-steps`, and `--scope-depth`.
 
 ### Analysis, aspects, and gating
 - Core analysis library (`cta.analysis`): multi-rank execution-graph DAG critical-path and slack solver (`dag`), compute/communication overlap sweep-line and nested range lookup (`intervals`), kernel-name alignment (`alignment`), step slicing (`step_slicing`), collective/network bandwidth arithmetic (`network`), and statistical tests and trend estimators (`stats`).
-- Built-in comparison aspects (`cta.aspects`): device (`latency`, `kernels`, `overlap`, `os_runtime`, `roofline`), distributed (`critical_path`, `collectives`, `rank_skew`, `traffic`, `schedule_equivalence`), `network`, and edge (`energy`, `layer_fusion`).
+- Built-in comparison aspects (`cta.aspects`): device (`latency`, `kernels`, `overlap`, `os_runtime`, `roofline`, `cpu`), distributed (`critical_path`, `collectives`, `rank_skew`, `traffic`, `schedule_equivalence`), `network`, and edge (`energy`, `layer_fusion`).
 - Regression gates (`--gate METRIC:LIMIT`, `--allow-missing-gates`, exit code 2 on violation) and bottleneck-regime diagnostics (`cta.diagnosis`).
 
 ### CLI, Python SDK, plugins, and visualization

@@ -17,7 +17,7 @@ from cta.ingest import cache
 
 # Formats whose adapters write a ``<format>.steps`` table, in the order
 # ``pick_timeline_tables`` tries them.
-TIMELINE_FORMATS = ("nsys", "kineto", "jax", "trtexec_timing")
+TIMELINE_FORMATS = ("nsys", "kineto", "jax", "trtexec_timing", "cta")
 
 
 def _step_windows(steps: pl.DataFrame) -> pl.DataFrame:

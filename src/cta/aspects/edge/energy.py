@@ -30,7 +30,7 @@ def _count_bundle_queries(
     Returns:
         The query count, or 0 when the trial has no steps table.
     """
-    for trace_format in ("trtexec_timing", "nsys", "kineto", "jax"):
+    for trace_format in ("trtexec_timing", "nsys", "kineto", "jax", "cta"):
         steps_key = f"{trace_format}.steps"
         if steps_key in table_paths:
             steps = cache.read_table(table_paths[steps_key])
@@ -53,7 +53,9 @@ def _count_bundle_queries(
 @plugins.register_aspect(
     "energy",
     title="System Utilization, Thermals & Energy Efficiency",
-    required_formats=("jtop",),
+    required_formats=("jtop", "cta"),
+    any_of_formats=True,
+    required_tables=("samples",),
 )
 class EnergyAspect(plugins.Aspect):
     """Compares Jetson power, energy per query, utilisation and thermals.
@@ -105,7 +107,14 @@ class EnergyAspect(plugins.Aspect):
                 "max_gpu_temp_c": [],
             }
             for table_paths in tables[group.group_id]:
-                samples = cache.read_table(table_paths["jtop.samples"])
+                samples_path = (
+                    table_paths.get("jtop.samples")
+                    or table_paths.get("cta.samples")
+                    or table_paths.get("samples")
+                )
+                if samples_path is None:
+                    continue
+                samples = cache.read_table(samples_path)
                 if samples.is_empty():
                     continue
                 # One telemetry file per device: energies add, the run lasts
