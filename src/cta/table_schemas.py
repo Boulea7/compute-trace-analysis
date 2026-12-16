@@ -87,7 +87,7 @@ GPU_METRICS = pl.Schema(
     }
 )
 
-# Category codes the native readers give GPU activities -> category name.
+# Category codes the trace parsers give GPU activities -> category name.
 GPU_CATEGORIES = {0: "compute", 1: "comm", 2: "memcpy"}
 
 RUNTIME_CALLS = pl.Schema(

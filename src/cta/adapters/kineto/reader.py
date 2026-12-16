@@ -17,9 +17,9 @@ import polars as pl
 from cta import models
 from cta import plugins
 from cta import table_schemas
-from cta._fast import kineto as fast_kineto
 from cta.adapters import common
 from cta.adapters import runtime_calls
+from cta.adapters.kineto import _parser
 from cta.analysis import alignment
 from cta.analysis import intervals
 from cta.analysis import network
@@ -84,7 +84,7 @@ class KinetoAdapter:
         runtime_totals: dict[str, list[int]] = {}
 
         for shard_index, path in enumerate(sorted(artifact.paths)):
-            columns = fast_kineto.read_kineto(str(path))
+            columns = _parser.read_kineto(str(path))
             rank = _shard_rank(columns, path, shard_index)
             shard_kernels, shard_steps, shard_ops, shard_calls = _ingest_shard(
                 columns, rank, runtime_totals

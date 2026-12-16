@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+from concurrent import futures
 import dataclasses
+import os
+import time
 import warnings
 
 import numpy as np
 import polars as pl
 
-from cta._fast import analysis as fast_analysis
+from cta.analysis import _dag
 
 # Nominal 400GbE (50 GB/s) LogGP parameters, used ONLY when comm ops have no
 # recorded duration_ns (e.g. GOAL).
@@ -49,7 +52,7 @@ class DagStats:
 
 @dataclasses.dataclass(slots=True, frozen=True)
 class DagGraph:
-    """An execution graph as the native solvers take it.
+    """An execution graph in columnar array form.
 
     Vertex ``i`` is row ``i`` of the node table it was built from.
 
@@ -74,7 +77,7 @@ class DagGraph:
 
 
 def prepare_dag(nodes: pl.DataFrame, edges: pl.DataFrame) -> DagGraph:
-    """Turns the node and edge tables into arrays for the native solvers.
+    """Turns the node and edge tables into columnar graph arrays.
 
     The graph spans all ranks: intra-rank dependency edges plus inter-rank
     links that pair the k-th send with the k-th receive of each
@@ -160,13 +163,13 @@ def solve_distributed_dag(nodes: pl.DataFrame, edges: pl.DataFrame) -> DagStats:
     if num_nodes == 0:
         return DagStats(0, 0, 0, 0.0, 0.0, 0.0, 0, 0.0, 0.0)
 
-    solved = fast_analysis.solve_dag(
-        graph.weights_ns,
-        graph.is_comm,
-        graph.is_compute,
-        graph.size_bytes,
-        graph.edge_src,
-        graph.edge_dst,
+    solved = _dag.solve_dag(
+        np.ascontiguousarray(graph.weights_ns, dtype=np.float64),
+        np.ascontiguousarray(graph.is_comm, dtype=np.uint8),
+        np.ascontiguousarray(graph.is_compute, dtype=np.uint8),
+        np.ascontiguousarray(graph.size_bytes, dtype=np.int64),
+        np.ascontiguousarray(graph.edge_src, dtype=np.uint32),
+        np.ascontiguousarray(graph.edge_dst, dtype=np.uint32),
     )
     if solved["unordered"]:
         warnings.warn(
@@ -201,6 +204,117 @@ def _key(column: pl.Series) -> np.ndarray:
     return column.cast(pl.Int64).to_numpy().view(np.uint64)
 
 
+def build_dag_edges(
+    rank: np.ndarray,
+    node_id: np.ndarray,
+    is_send: np.ndarray,
+    is_recv: np.ndarray,
+    src_rank: np.ndarray,
+    dst_rank: np.ndarray,
+    tag: np.ndarray,
+    e_rank: np.ndarray,
+    e_src: np.ndarray,
+    e_dst: np.ndarray,
+    threads: int = 0,
+) -> tuple[np.ndarray, np.ndarray, dict[str, float]]:
+    """Resolves intra-rank dependencies and inter-rank send/recv links.
+
+    Args:
+        rank: Rank of each node (uint64).
+        node_id: Node id within its rank (uint64).
+        is_send: Boolean mask marking send nodes.
+        is_recv: Boolean mask marking receive nodes.
+        src_rank: Channel source rank per node (int64).
+        dst_rank: Channel destination rank per node (int64).
+        tag: Channel message tag per node (int64).
+        e_rank: Rank of each intra-rank dependency edge (uint64).
+        e_src: Source node id of each dependency edge (uint64).
+        e_dst: Destination node id of each dependency edge (uint64).
+        threads: Worker threads for dependency lookup (0 = all usable CPUs).
+
+    Returns:
+        ``(edge_src_u32, edge_dst_u32, timing)`` where ``timing`` reports
+        seconds spent indexing, resolving dependencies and linking P2P pairs.
+    """
+    rank_c = np.ascontiguousarray(rank, dtype=np.uint64)
+    node_id_c = np.ascontiguousarray(node_id, dtype=np.uint64)
+    is_send_c = np.ascontiguousarray(is_send, dtype=np.uint8)
+    is_recv_c = np.ascontiguousarray(is_recv, dtype=np.uint8)
+    src_rank_c = np.ascontiguousarray(src_rank, dtype=np.int64)
+    dst_rank_c = np.ascontiguousarray(dst_rank, dtype=np.int64)
+    tag_c = np.ascontiguousarray(tag, dtype=np.int64)
+    e_rank_c = np.ascontiguousarray(e_rank, dtype=np.uint64)
+    e_src_c = np.ascontiguousarray(e_src, dtype=np.uint64)
+    e_dst_c = np.ascontiguousarray(e_dst, dtype=np.uint64)
+
+    n = len(rank_c)
+    if (
+        len(node_id_c) != n
+        or len(is_send_c) != n
+        or len(is_recv_c) != n
+        or len(src_rank_c) != n
+        or len(dst_rank_c) != n
+        or len(tag_c) != n
+    ):
+        raise ValueError("per-vertex arrays must have the same length")
+    m = len(e_rank_c)
+    if len(e_src_c) != m or len(e_dst_c) != m:
+        raise ValueError("per-edge arrays must have the same length")
+    if n >= 0xFFFFFFFF:
+        raise ValueError("too many vertices")
+    if threads < 0:
+        raise ValueError("threads must be >= 0")
+    workers = max(1, os.cpu_count() or 1) if threads == 0 else threads
+
+    t0 = time.perf_counter()
+    index = _dag.VertexIndex(rank_c, node_id_c)
+    t1 = time.perf_counter()
+
+    blocks = max(1, min(workers, m // 65536 + 1))
+    if blocks == 1:
+        dep_parts = [index.lookup_block(0, m, e_rank_c, e_src_c, e_dst_c)]
+    else:
+        ranges = [
+            (m * b // blocks, m * (b + 1) // blocks) for b in range(blocks)
+        ]
+        with futures.ThreadPoolExecutor(max_workers=blocks) as pool:
+            futs = [
+                pool.submit(
+                    index.lookup_block, begin, end, e_rank_c, e_src_c, e_dst_c
+                )
+                for begin, end in ranges
+            ]
+            dep_parts = [fut.result() for fut in futs]
+    t2 = time.perf_counter()
+
+    p2p_src, p2p_dst = _dag.link_point_to_point(
+        is_send_c, is_recv_c, src_rank_c, dst_rank_c, tag_c
+    )
+    src_parts = [part[0] for part in dep_parts if len(part[0])]
+    dst_parts = [part[1] for part in dep_parts if len(part[1])]
+    if len(p2p_src):
+        src_parts.append(p2p_src)
+        dst_parts.append(p2p_dst)
+    if src_parts:
+        out_src = (
+            src_parts[0] if len(src_parts) == 1 else np.concatenate(src_parts)
+        )
+        out_dst = (
+            dst_parts[0] if len(dst_parts) == 1 else np.concatenate(dst_parts)
+        )
+    else:
+        out_src = np.empty(0, dtype=np.uint32)
+        out_dst = np.empty(0, dtype=np.uint32)
+    t3 = time.perf_counter()
+
+    timing = {
+        "index": t1 - t0,
+        "dependencies": t2 - t1,
+        "link": t3 - t2,
+    }
+    return out_src, out_dst, timing
+
+
 def _global_edges(
     indexed: pl.DataFrame, edges: pl.DataFrame
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -220,7 +334,7 @@ def _global_edges(
         edge can appear more than once.
     """
     op_class = indexed["op_class"]
-    sources, destinations, _ = fast_analysis.build_dag_edges(
+    sources, destinations, _ = build_dag_edges(
         _key(indexed["rank"]),
         _key(indexed["node_id"]),
         np.ascontiguousarray(

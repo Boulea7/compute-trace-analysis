@@ -24,9 +24,9 @@ import polars as pl
 from cta import models
 from cta import plugins
 from cta import table_schemas
-from cta._fast import nsys as fast_nsys
 from cta.adapters import common
 from cta.adapters import runtime_calls
+from cta.adapters.nsys import _parser
 from cta.adapters.nsys import network_ops
 from cta.analysis import alignment
 from cta.analysis import intervals
@@ -307,7 +307,7 @@ def _text_gpu_metrics(
 
     Reads the legacy ``GPU_METRICS`` table of dict-strings, or
     ``GENERIC_EVENTS``/``GENERIC_EVENT`` dict-strings. The modern table form
-    is read by the native reader.
+    is read by the SQLite parser.
     Dict-strings that do not parse are skipped; a legacy sample without a
     timestamp gets its row index.
 
@@ -420,7 +420,7 @@ def _gpu_events_frame(
 
 
 def _table_gpu_metrics(columns: dict[str, Any]) -> pl.DataFrame:
-    """Builds the GPU metric samples the native reader found in the table."""
+    """Builds the GPU metric samples extracted by the SQLite parser."""
     names: list[str] = columns["metric_names"]
     return pl.DataFrame(
         {
@@ -449,7 +449,7 @@ def _ingest_report(db_path: pathlib.Path, rank: int) -> dict[str, pl.DataFrame]:
         The ``kernels``, ``steps``, ``runtime``, ``osrt``, ``gpu_metrics``,
         ``network_ops`` and ``runtime_calls`` frames, by table name.
     """
-    columns = fast_nsys.read_nsys(str(db_path))
+    columns = _parser.read_nsys(str(db_path))
     conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     try:
         tables = _list_tables(conn)

@@ -1,8 +1,7 @@
-"""Exact lightweight statistics helpers replacing ``scipy.stats``.
+"""Statistical distributions, hypothesis tests, and trend estimators.
 
-Implements the five statistical routines used by CTA (Student-t PPF, Welch's
-two-sample t-test, Mann-Whitney U test, Theil-Sen median slope, and Kendall's
-tau-b p-value) using only Python's standard ``math`` module and NumPy.
+Implements Student-t quantiles, Welch's two-sample t-test, the Mann-Whitney U
+test, Theil-Sen median slope regression, and Kendall's tau-b rank correlation.
 """
 
 from __future__ import annotations

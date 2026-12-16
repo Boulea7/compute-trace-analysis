@@ -15,7 +15,7 @@ import zlib
 import numpy as np
 import polars as pl
 
-from cta._fast import _arrow
+from cta.adapters import _arrow
 from cta.ingest import cache
 
 _RANK_RE = re.compile(r"(?:rank[_.-]?|\.r?)(\d+)(?:\.[^.]+)+$", re.IGNORECASE)
@@ -64,11 +64,7 @@ def infer_rank(path: pathlib.Path, fallback: int) -> int:
 
 
 def strings_from_ends(ends: np.ndarray, byte_buf: np.ndarray) -> pl.Series:
-    """Decodes flat UTF-8 string bytes with end offsets into a Polars Series.
-
-    Uses the zero-copy Arrow C Data Interface (``cta._fast._arrow``) directly,
-    with no dependency on ``pyarrow``.
-    """
+    """Decodes flat UTF-8 string bytes with end offsets into a Polars Series."""
     if len(ends) == 0:
         return pl.Series([], dtype=pl.String)
     return pl.Series(

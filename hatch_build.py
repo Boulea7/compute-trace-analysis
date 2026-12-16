@@ -1,9 +1,4 @@
-"""Hatch build hook: compiles the Cython C extensions in ``src/cta/_fast/``.
-
-All hot loops (DAG solver, interval nesting, GOAL text parser, Chakra protobuf
-decoder, streaming JSON event splitter, and JAX XPlane/Perfetto protobuf wire
-decoders) are written in Cython and compiled strictly to pure C with zero C++,
-CMake, or external native library dependencies.
+"""Hatch build hook: compiles the Cython extensions under ``src/cta/``.
 
 Optional environment variables:
 
@@ -23,13 +18,14 @@ from typing import Any
 from hatchling.builders.hooks.plugin.interface import BuildHookInterface
 
 EXTENSION_MODULES: tuple[str, ...] = (
-    "_analysis",
-    "_arrow",
-    "_chakra",
-    "_goal",
-    "_jax_proto",
-    "_json_events",
-    "_json_split",
+    "cta.adapters._arrow",
+    "cta.adapters._json_events",
+    "cta.adapters._json_split",
+    "cta.adapters.chakra._proto",
+    "cta.adapters.goal._scanner",
+    "cta.adapters.jax._proto",
+    "cta.analysis._dag",
+    "cta.analysis._intervals",
 )
 
 
@@ -55,11 +51,17 @@ def parse_build_jobs(env: Mapping[str, str]) -> int:
 
 
 def extra_compile_args(platform: str | None = None) -> list[str]:
-    """Returns pure-C optimization flags for the target platform."""
+    """Returns C compiler optimization flags for the target platform."""
     plat = sys.platform if platform is None else platform
     if plat == "win32":
         return ["/O2"]
     return ["-O3"]
+
+
+def extension_source(root: pathlib.Path, module_name: str) -> pathlib.Path:
+    """Returns the ``.pyx`` source path for a dotted ``cta.*`` module name."""
+    parts = module_name.split(".")
+    return root / "src" / pathlib.Path(*parts).with_suffix(".pyx")
 
 
 def extension_specs(
@@ -67,7 +69,7 @@ def extension_specs(
     numpy_include: str,
     platform: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Returns setuptools Extension kwargs for every Cython C module.
+    """Returns setuptools Extension kwargs for every Cython extension module.
 
     Args:
         root: Repository root directory.
@@ -79,11 +81,11 @@ def extension_specs(
     """
     cflags = extra_compile_args(platform)
     specs: list[dict[str, Any]] = []
-    for mod in EXTENSION_MODULES:
-        src = root / "src" / "cta" / "_fast" / f"{mod}.pyx"
+    for module_name in EXTENSION_MODULES:
+        src = extension_source(root, module_name)
         specs.append(
             {
-                "name": f"cta._fast.{mod}",
+                "name": module_name,
                 "sources": [str(src)],
                 "include_dirs": [numpy_include],
                 "define_macros": [
@@ -101,7 +103,7 @@ def build_cython_extensions(
     build_dir: pathlib.Path,
     jobs: int,
 ) -> list[pathlib.Path]:
-    """Cythonizes and compiles all ``cta._fast`` C extensions in place.
+    """Cythonizes and compiles all ``cta`` C extensions in place.
 
     Args:
         root: Repository root directory.
@@ -109,7 +111,7 @@ def build_cython_extensions(
         jobs: Number of parallel compile jobs.
 
     Returns:
-        Paths to the built shared libraries under ``src/cta/_fast/``.
+        Paths to the built shared libraries under ``src/cta/``.
     """
     from Cython.Build import cythonize
     import numpy as np
@@ -154,12 +156,12 @@ def build_cython_extensions(
 
 
 class CythonBuildHook(BuildHookInterface):
-    """Builds the ``cta._fast`` pure-C Cython extensions."""
+    """Builds the compiled Cython extensions for ``cta``."""
 
     PLUGIN_NAME = "custom"
 
     def initialize(self, version: str, build_data: dict[str, Any]) -> None:
-        """Compiles the extensions into ``src/cta/_fast/`` for wheel builds."""
+        """Compiles the extensions into ``src/cta/`` for wheel builds."""
         if self.target_name != "wheel":
             return
         env = os.environ

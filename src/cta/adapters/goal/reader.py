@@ -16,9 +16,9 @@ import polars as pl
 
 from cta import models
 from cta import plugins
-from cta._fast import goal as fast_goal
 from cta.adapters import common
 from cta.adapters.chakra import reader
+from cta.adapters.goal import _parser
 
 GOAL_MAGIC_COOKIE = 4223
 GOAL_MAGIC_INVALID = 2342
@@ -273,7 +273,7 @@ def parse_goal_text(path: pathlib.Path) -> tuple[pl.DataFrame, pl.DataFrame]:
         ValueError: If the text is not UTF-8, or holds a number too large for
             its column.
     """
-    columns = fast_goal.read_goal(str(path))
+    columns = _parser.read_goal(str(path))
     op_class = pl.Series(columns["op_class"])
     nodes = pl.DataFrame(
         {

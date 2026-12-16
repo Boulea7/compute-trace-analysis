@@ -8,7 +8,7 @@ from typing import Protocol
 
 import numpy as np
 
-from cta._fast import analysis as fast_analysis
+from cta.analysis import _intervals
 
 
 class _NameLookup(Protocol):
@@ -114,13 +114,15 @@ def compute_timeline_overlap(
         both bounds are given) is idle; an empty window gives all zeros.
     """
     window_ns, compute_only_ns, comm_only_ns, overlap_ns, idle_ns = (
-        fast_analysis.timeline_overlap(
-            compute_starts,
-            compute_ends,
-            comm_starts,
-            comm_ends,
-            window_start=window_start,
-            window_end=window_end,
+        _intervals.timeline_overlap(
+            np.ascontiguousarray(compute_starts, dtype=np.int64),
+            np.ascontiguousarray(compute_ends, dtype=np.int64),
+            np.ascontiguousarray(comm_starts, dtype=np.int64),
+            np.ascontiguousarray(comm_ends, dtype=np.int64),
+            window_start is not None,
+            0 if window_start is None else int(window_start),
+            window_end is not None,
+            0 if window_end is None else int(window_end),
         )
     )
     return OverlapBreakdown(
@@ -156,7 +158,7 @@ def _link_parents(starts: np.ndarray, ends: np.ndarray) -> np.ndarray:
         The index of the latest earlier range that has not ended by a
         range's start, or -1 for a range with none.
     """
-    return fast_analysis.nesting_parents(
+    return _intervals.nesting_parents(
         np.ascontiguousarray(starts, dtype=np.int64),
         np.ascontiguousarray(ends, dtype=np.int64),
     )
@@ -241,13 +243,13 @@ def innermost_range(
     miss = np.flatnonzero(miss_mask)
     if len(miss):
         miss_query_i64 = np.ascontiguousarray(query_ns[miss], dtype=np.int64)
-        fast_analysis.innermost_range_walk(
-            thread_ranges.parent,
-            thread_ranges.ends,
-            thread_ranges.range_ids,
+        _intervals.innermost_range_walk(
+            np.ascontiguousarray(thread_ranges.parent, dtype=np.int64),
+            np.ascontiguousarray(thread_ranges.ends, dtype=np.int64),
+            np.ascontiguousarray(thread_ranges.range_ids, dtype=np.int64),
             miss_query_i64,
-            latest,
-            miss,
+            np.ascontiguousarray(latest, dtype=np.int64),
+            np.ascontiguousarray(miss, dtype=np.int64),
             range_ids,
         )
     return range_ids

@@ -6,7 +6,7 @@ Supported inputs: Chakra `.et` / host `.json`, GOAL `.goal` / `.bin`, Nsight Sys
 
 ## Install
 
-Linux or macOS with Python 3.12 or newer and a standard C compiler. Hot loops (DAG critical-path solver, interval nesting, GOAL text parser, Chakra/XPlane/Perfetto protobuf wire decoders, and streaming JSON event splitter) are compiled from Cython to pure C — no C++, CMake, Protobuf, or system library dependencies are required.
+Linux or macOS with Python 3.12 or newer and a standard C compiler.
 
 ```bash
 git clone https://github.com/cabhinaba3/compute-trace-analysis.git
@@ -14,9 +14,9 @@ cd compute-trace-analysis
 pip install -e .
 ```
 
-The default install keeps to 6 lightweight core packages (`polars`, `numpy`, `orjson`, `pyyaml`, `typer`, `rich`) — zero `pyarrow`, `scipy`, `pandas`, or `matplotlib` required. Optional extras: `.[viz]` (static Matplotlib PDF/SVG/PNG plots), `.[ncu]` (for `.ncu-rep` binary reports), `.[jax]` (optional upstream `xprof`), `.[all]`, and `.[dev]` for contributing.
+Optional extras: `.[viz]` (static Matplotlib PDF/SVG/PNG figures), `.[ncu]` (for `.ncu-rep` binary reports), `.[jax]` (upstream `xprof` tools), `.[all]`, and `.[dev]` for contributing.
 
-The build reads optional environment variables: `CTA_BUILD_JOBS` and `CTA_BUILD_DIR`. They are documented at the top of `hatch_build.py`.
+The build reads optional environment variables `CTA_BUILD_JOBS` and `CTA_BUILD_DIR`, documented at the top of `hatch_build.py`.
 
 ## Use
 
@@ -63,7 +63,7 @@ CTA imports the plugins the first time it looks up a format, aspect, plot kind o
 ```
 compute-trace-analysis/
   pyproject.toml            package metadata, dependencies, Hatch/Ruff/Mypy/Pytest config
-  hatch_build.py            pure-C Cython build hook for src/cta/_fast/
+  hatch_build.py            Cython extension build hook for src/cta/
   ci-local.sh               local mirror of .github/workflows/ci.yml (+ --install-hook)
   examples/                 quickstart scripts and a declarative sweep manifest
   src/cta/
@@ -72,17 +72,16 @@ compute-trace-analysis/
     plugins.py              the adapter and aspect registries and interfaces
     table_schemas.py        the tables several adapters write and many readers use
     gating.py, diagnosis.py regression gates and bottleneck regimes
-    _fast/                  pure-C Cython hot-path kernels and fast Python readers
     ingest/                 trace discovery, manifests and the Parquet cache
-    adapters/<format>/      one reader per trace format (Chakra, GOAL, Kineto, nsys, ncu, JAX, trtexec, jtop)
+    adapters/<format>/      one package per trace format (Chakra, GOAL, Kineto, nsys, ncu, JAX, trtexec, jtop)
     analysis/               kernel-name alignment, intervals, step slicing, DAGs, statistics
     aspects/                device, distributed, edge and network comparisons
     export/                 Markdown, JSON, CSV and Matplotlib figures; the terminal view
-    viz/                    lazy plot kind registry, data context, 16 core plots and Matplotlib renderer
+    viz/                    plot registry, data context, domain plots and Matplotlib renderer
     cli/commands/           one module per command
   tests/
     _fixtures/              programmatic trace builders shared across tests
-    unit/                   laid out like src/cta (adapters, aspects, export, fast, ingest, viz)
+    unit/                   laid out like src/cta (adapters, analysis, aspects, export, ingest, viz)
     integration/            end-to-end CLI and quickstart tests
 ```
 
@@ -100,7 +99,7 @@ Before pushing, run the same checks as CI:
 ./ci-local.sh --install-hook   # run it automatically before every git push
 ```
 
-Add a test for a change in behaviour and a line under "Unreleased" in `CHANGELOG.md`. Cython kernels under `src/cta/_fast/` are compiled by `pip install`; rebuild with `pip install -e .` after changing `.pyx` files.
+Add a test for a change in behaviour and a line under "Unreleased" in `CHANGELOG.md`. Cython extensions under `src/cta/` are compiled by `pip install`; rebuild with `pip install -e .` after changing `.pyx` files.
 
 ## License
 

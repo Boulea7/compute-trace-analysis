@@ -100,18 +100,18 @@ include = [
 ]
 exclude = [
     "tests/data_real",
-    "src/cta/_fast/*.so",
-    "src/cta/_fast/*.pyd",
-    "src/cta/_fast/*.c",
-    "src/cta/_fast/*.html",
+    "src/cta/**/*.so",
+    "src/cta/**/*.pyd",
+    "src/cta/**/*.c",
+    "src/cta/**/*.html",
 ]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/cta"]
 exclude = [
-    "src/cta/_fast/*.pyx",
-    "src/cta/_fast/*.c",
-    "src/cta/_fast/*.html",
+    "src/cta/**/*.pyx",
+    "src/cta/**/*.c",
+    "src/cta/**/*.html",
 ]
 
 [tool.ruff]

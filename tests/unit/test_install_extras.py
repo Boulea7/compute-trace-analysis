@@ -1,8 +1,7 @@
-"""Tests that a minimal core install works and names the extra a feature needs.
+"""Tests that a core install works and names extras for optional features.
 
-Removed/optional packages (``pyarrow``, ``scipy``, ``pandas``, ``matplotlib``,
-``ncu_report``) are blocked in a subprocess so the real CLI runs as it would
-on a machine with only the 6 core dependencies installed.
+Optional packages are blocked in a subprocess so the CLI runs as it would with
+only the core dependencies installed.
 """
 
 from __future__ import annotations
@@ -39,7 +38,7 @@ def _cta(*args: str, cwd: pathlib.Path) -> subprocess.CompletedProcess[str]:
     )
 
 
-def test_core_install_runs_cli_without_pyarrow_scipy_or_matplotlib(
+def test_core_install_runs_cli_without_optional_extras(
     tmp_path: pathlib.Path,
 ) -> None:
     bundle = tmp_path / "gpu_bundle"

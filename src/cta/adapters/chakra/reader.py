@@ -18,8 +18,8 @@ import polars as pl
 
 from cta import models
 from cta import plugins
-from cta._fast import chakra as fast_chakra
 from cta.adapters import common
+from cta.adapters.chakra import _parser
 
 NODES_SCHEMA = pl.Schema(
     {
@@ -223,7 +223,7 @@ def _write_tables(
     )
 
 
-# Codes the native reader gives to the op classes and dependency kinds.
+# Codes the parser gives to the op classes and dependency kinds.
 _OP_CLASSES = {
     0: "other",
     1: "memory",
@@ -285,7 +285,7 @@ class ChakraAdapter:
         ranks = [
             common.infer_rank(path, index) for index, path in enumerate(paths)
         ]
-        columns = fast_chakra.read_chakra([str(path) for path in paths], ranks)
+        columns = _parser.read_chakra([str(path) for path in paths], ranks)
         op_codes = columns["op_class"]
         n_nodes = len(op_codes)
         if n_nodes:

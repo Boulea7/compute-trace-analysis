@@ -22,8 +22,8 @@ dist/
 *.dylib
 *.o
 *.obj
-src/cta/_fast/*.c
-src/cta/_fast/*.html
+src/cta/**/*.c
+src/cta/**/*.html
 
 # Testing, linting, type-checking and coverage caches
 .pytest_cache/

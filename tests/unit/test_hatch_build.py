@@ -1,8 +1,4 @@
-"""Tests of the Cython build options in hatch_build.py.
-
-The build hook is loaded from the repository root so the helper functions that
-configure pure-C Cython compilation can be tested without compiling anything.
-"""
+"""Tests of the Cython build options and packaging rules in hatch_build.py."""
 
 from __future__ import annotations
 
@@ -45,12 +41,10 @@ def test_extra_compile_args_by_platform() -> None:
     assert hatch_build.extra_compile_args("win32") == ["/O2"]
 
 
-def test_extension_specs_are_pure_c_cython_modules() -> None:
+def test_extension_specs_cover_all_cython_modules() -> None:
     specs = hatch_build.extension_specs(_ROOT, "/inc/numpy", platform="linux")
     names = [spec["name"] for spec in specs]
-    assert names == [
-        f"cta._fast.{mod}" for mod in hatch_build.EXTENSION_MODULES
-    ]
+    assert names == list(hatch_build.EXTENSION_MODULES)
     for spec in specs:
         assert spec["language"] == "c"
         assert spec["include_dirs"] == ["/inc/numpy"]
@@ -75,13 +69,13 @@ def test_pyproject_packaging_and_gitignore_hygiene() -> None:
         "/LICENSE",
     }.issubset(sdist_inc)
     assert {
-        "src/cta/_fast/*.so",
-        "src/cta/_fast/*.pyd",
-        "src/cta/_fast/*.c",
+        "src/cta/**/*.so",
+        "src/cta/**/*.pyd",
+        "src/cta/**/*.c",
     }.issubset(sdist_exc)
 
     wheel_exc = set(targets["wheel"]["exclude"])
-    assert {"src/cta/_fast/*.pyx", "src/cta/_fast/*.c"}.issubset(wheel_exc)
+    assert {"src/cta/**/*.pyx", "src/cta/**/*.c"}.issubset(wheel_exc)
 
     ignore_lines = {
         line.strip()

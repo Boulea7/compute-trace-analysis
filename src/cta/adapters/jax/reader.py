@@ -5,8 +5,7 @@ A trace session (``<logdir>/plugins/profile/<run>/``) holds
 ``<host>.trace.json.gz`` and ``perfetto_trace.json.gz`` (or binary Perfetto
 ``.pftrace`` exports). These describe the same profile, so one source per host
 is read: the XProf Chrome trace if present, else ``perfetto_trace.json.gz``,
-else binary ``.pftrace`` exports, else ``<host>.xplane.pb`` (all parsed
-via ``cta._fast.jax.read_jax``).
+else binary ``.pftrace`` exports, else ``<host>.xplane.pb``.
 
 Device ops are every event on a ``/device:*`` stream (GPU kernels, memcpys,
 memsets) plus XLA:CPU thunks (events with an ``hlo_op`` argument on the host).
@@ -33,9 +32,9 @@ import polars as pl
 from cta import models
 from cta import plugins
 from cta import table_schemas
-from cta._fast import jax as fast_jax
 from cta.adapters import common
 from cta.adapters import runtime_calls
+from cta.adapters.jax import _parser
 from cta.analysis import alignment
 from cta.analysis import network
 
@@ -225,7 +224,7 @@ class JaxAdapter:
         call_frames: list[pl.DataFrame] = []
         runtime_by_name: dict[str, list[int]] = {}
         for rank, path in enumerate(select_sources(artifact.paths)):
-            columns = fast_jax.read_jax(str(path))
+            columns = _parser.read_jax(str(path))
             shard_kernels, shard_steps, shard_net, shard_calls = _ingest_shard(
                 columns, rank, path.name, runtime_by_name
             )
@@ -616,7 +615,7 @@ def _infer_module_steps(
     map to these steps by launch time.
 
     Args:
-        names: Dictionary of interned names from the native reader.
+        names: Dictionary of interned names from the parser.
         op_hlo_module: Module name code per op.
         op_hlo_op: HLO op name code per op.
         durations_ns: Duration in nanoseconds per op.
