@@ -1,23 +1,77 @@
-.venv/
+# Python bytecode and runtime caches
 __pycache__/
 *.py[cod]
-*.egg-info/
-dist/
+*$py.class
+.Python
+
+# Virtual environments and local lockfiles
+.venv/
+venv/
+env/
+uv.lock
+
+# Packaging, Cython and compiled native build artifacts
 build/
-src/cta/_fast/*.so
-src/cta/_fast/*.pyd
+dist/
+*.egg-info/
+*.egg
+.eggs/
+*.whl
+*.so
+*.pyd
+*.dylib
+*.o
+*.obj
 src/cta/_fast/*.c
-.cta_cache/
+src/cta/_fast/*.html
+
+# Testing, linting, type-checking and coverage caches
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
 .coverage
+.coverage.*
+coverage.xml
 htmlcov/
-.DS_Store
+.hypothesis/
+.tox/
+.nox/
 
-# Real profiler fixtures generated on GPULab (large/binary, kept local)
+# CTA local caches, generated outputs and local-only fixtures/scripts
+.cta_cache/
+/reports/
+/figures/
 tests/data_real/
 scripts/
-*.md
-!README.md
-uv.lock
+
+# Large binary profiler captures and trace dumps (never commit)
+*.nsys-rep
+*.ncu-rep
+*.qdrep
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.xplane.pb
+*.xplane.pb.gz
+*.pftrace
+*.pftrace.gz
+*.trace.json.gz
+*.et
+*.parquet
+*.prof
+*.pstats
+
+# Local environment secrets
+.env
+.env.*
+!.env.example
+
+# Editors, IDEs and OS metadata
+.DS_Store
+._*
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
+*~

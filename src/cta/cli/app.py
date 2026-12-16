@@ -2,7 +2,7 @@
 
 Each module in ``cta.cli.commands`` defines one command (or command group)
 and a ``register(app)`` function; ``COMMANDS`` lists them in ``--help``
-order. Heavy modules (polars, scipy, the profilers) are imported inside the
+order. Heavy modules (polars, matplotlib, readers) are imported inside the
 commands, so ``cta --help`` and ``cta --version`` stay fast.
 """
 

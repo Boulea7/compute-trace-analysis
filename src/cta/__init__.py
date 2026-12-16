@@ -1,7 +1,7 @@
 """CTA: multi-trace, multi-aspect performance comparison for AI/HPC runs.
 
 Public names are resolved lazily (PEP 562) so ``import cta`` and
-``cta --version`` do not pay for polars, scipy, matplotlib or the profiler
+``cta --version`` do not pay for polars, matplotlib or optional reader
 libraries until a feature that needs them is used.
 """
 

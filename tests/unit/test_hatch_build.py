@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import importlib.util
 import pathlib
+import tomllib
 import types
 
 import pytest
@@ -56,3 +57,44 @@ def test_extension_specs_are_pure_c_cython_modules() -> None:
         assert spec["extra_compile_args"] == ["-O3"]
         assert len(spec["sources"]) == 1
         assert pathlib.Path(spec["sources"][0]).exists()
+
+
+def test_pyproject_packaging_and_gitignore_hygiene() -> None:
+    pyproject = tomllib.loads((_ROOT / "pyproject.toml").read_text("utf-8"))
+    targets = pyproject["tool"]["hatch"]["build"]["targets"]
+
+    sdist_inc = set(targets["sdist"]["include"])
+    sdist_exc = set(targets["sdist"]["exclude"])
+    assert {
+        "/src",
+        "/tests",
+        "/examples",
+        "/hatch_build.py",
+        "/README.md",
+        "/CHANGELOG.md",
+        "/LICENSE",
+    }.issubset(sdist_inc)
+    assert {
+        "src/cta/_fast/*.so",
+        "src/cta/_fast/*.pyd",
+        "src/cta/_fast/*.c",
+    }.issubset(sdist_exc)
+
+    wheel_exc = set(targets["wheel"]["exclude"])
+    assert {"src/cta/_fast/*.pyx", "src/cta/_fast/*.c"}.issubset(wheel_exc)
+
+    ignore_lines = {
+        line.strip()
+        for line in (_ROOT / ".gitignore").read_text("utf-8").splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    }
+    assert "*.md" not in ignore_lines
+    assert {
+        ".cta_cache/",
+        "build/",
+        "*.so",
+        "*.nsys-rep",
+        "*.sqlite",
+        "*.parquet",
+        "tests/data_real/",
+    }.issubset(ignore_lines)

@@ -61,21 +61,29 @@ CTA imports the plugins the first time it looks up a format, aspect, plot kind o
 ## Layout
 
 ```
-src/cta/
-  api.py, engine.py       analyze/compare/inspect_trace, and the engine that runs the aspects
-  models.py               trace artifacts, run bundles, trial groups, config, report
-  plugins.py              the adapter and aspect registries and interfaces
-  table_schemas.py        the tables several adapters write and many readers use
-  gating.py, diagnosis.py regression gates and bottleneck regimes
-  _fast/                  pure-C Cython hot-path kernels and fast Python readers
-  ingest/                 trace discovery, manifests and the Parquet cache
-  adapters/<format>/      one reader per trace format (Chakra, GOAL, Kineto, nsys, ncu, JAX, trtexec, jtop)
-  analysis/               kernel-name alignment, intervals, step slicing, DAGs, statistics
-  aspects/                device, distributed, edge and network comparisons
-  export/                 Markdown, JSON, CSV and Matplotlib figures; the terminal view
-  viz/                    lazy plot kind registry, data context, 16 core plots and Matplotlib renderer
-  cli/commands/           one module per command
-tests/unit/               laid out like src/cta; tests/integration runs the CLI end to end
+compute-trace-analysis/
+  pyproject.toml            package metadata, dependencies, Hatch/Ruff/Mypy/Pytest config
+  hatch_build.py            pure-C Cython build hook for src/cta/_fast/
+  ci-local.sh               local mirror of .github/workflows/ci.yml (+ --install-hook)
+  examples/                 quickstart scripts and a declarative sweep manifest
+  src/cta/
+    api.py, engine.py       analyze/compare/inspect_trace, and the engine that runs the aspects
+    models.py               trace artifacts, run bundles, trial groups, config, report
+    plugins.py              the adapter and aspect registries and interfaces
+    table_schemas.py        the tables several adapters write and many readers use
+    gating.py, diagnosis.py regression gates and bottleneck regimes
+    _fast/                  pure-C Cython hot-path kernels and fast Python readers
+    ingest/                 trace discovery, manifests and the Parquet cache
+    adapters/<format>/      one reader per trace format (Chakra, GOAL, Kineto, nsys, ncu, JAX, trtexec, jtop)
+    analysis/               kernel-name alignment, intervals, step slicing, DAGs, statistics
+    aspects/                device, distributed, edge and network comparisons
+    export/                 Markdown, JSON, CSV and Matplotlib figures; the terminal view
+    viz/                    lazy plot kind registry, data context, 16 core plots and Matplotlib renderer
+    cli/commands/           one module per command
+  tests/
+    _fixtures/              programmatic trace builders shared across tests
+    unit/                   laid out like src/cta (adapters, aspects, export, fast, ingest, viz)
+    integration/            end-to-end CLI and quickstart tests
 ```
 
 ## Contributing

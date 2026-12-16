@@ -19,5 +19,7 @@ keywords:
   - nsight-systems
   - nsight-compute
   - kineto
+  - jax
   - tensorrt
   - jetson
+

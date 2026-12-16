@@ -37,8 +37,8 @@ step() {  # step NAME CMD...
 # The commands below are the `run:` lines of the `test` job; tests/unit/test_ci_local.py checks
 # that they still appear in ci.yml, so the two cannot drift apart unnoticed.
 lint_and_types() {
-  step "Lint (Ruff)"      "$PY" -m ruff check src tests examples
-  step "Format (Ruff)"    "$PY" -m ruff format --check src tests examples
+  step "Lint (Ruff)"      "$PY" -m ruff check src tests examples hatch_build.py
+  step "Format (Ruff)"    "$PY" -m ruff format --check src tests examples hatch_build.py
   step "Typecheck (Mypy)" "$PY" -m mypy src tests examples
 }
 
@@ -78,8 +78,8 @@ PY
       cd /work
       python3 -m venv /venv && . /venv/bin/activate
       pip install -q -e ".[dev]"
-      ruff check src tests examples
-      ruff format --check src tests examples
+      ruff check src tests examples hatch_build.py
+      ruff format --check src tests examples hatch_build.py
       mypy src tests examples
       pytest --cov=cta --cov-report=term-missing
     ' ;;
