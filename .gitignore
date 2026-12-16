@@ -39,6 +39,7 @@ htmlcov/
 
 # CTA local caches, generated outputs and local-only fixtures/scripts
 .cta_cache/
+cta_profiles/
 /reports/
 /figures/
 tests/data_real/

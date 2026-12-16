@@ -23,6 +23,14 @@ def list_command() -> None:
     for name, adapter in sorted(plugins.ADAPTERS.items()):
         formats_table.add_row(name, adapter.version)
     output.console.print(formats_table)
+    profilers_table = table.Table(title="Profilers (cta profile)")
+    for column in ("name", "modes", "description"):
+        profilers_table.add_column(column)
+    for name, profiler in sorted(plugins.PROFILERS.items()):
+        modes = ", ".join(getattr(profiler, "modes", ()))
+        desc = str(getattr(profiler, "description", ""))
+        profilers_table.add_row(name, modes, desc)
+    output.console.print(profilers_table)
     aspects_table = table.Table(title="Aspects")
     for column in ("name", "title", "requires"):
         aspects_table.add_column(column)

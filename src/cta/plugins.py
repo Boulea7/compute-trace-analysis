@@ -25,6 +25,7 @@ ENTRY_POINT_GROUP = "cta.plugins"
 T = TypeVar("T")
 TAdapter = TypeVar("TAdapter", bound=type)
 TAspect = TypeVar("TAspect", bound=type)
+TProfiler = TypeVar("TProfiler", bound=type)
 
 _entry_points_loaded = False
 
@@ -296,6 +297,22 @@ ASPECTS: Registry[Aspect] = Registry(
     ),
 )
 
+# Built-in wrapper profilers, in display order.
+PROFILERS: Registry[Profiler] = Registry(
+    "profiler",
+    (
+        "cta.profiling.profilers.nsys",
+        "cta.profiling.profilers.ncu",
+        "cta.profiling.profilers.tensorrt",
+        "cta.profiling.profilers.jtop",
+        "cta.profiling.profilers.kineto",
+        "cta.profiling.profilers.jax",
+        "cta.profiling.profilers.chakra",
+        "cta.profiling.profilers.cprofile",
+        "cta.profiling.profilers.perf",
+    ),
+)
+
 
 def register_adapter(
     name: str, *, version: str = "1.0"
@@ -368,6 +385,39 @@ def register_aspect(
         instance.required_tables = required_tables
         instance.any_of_tables = any_of_tables
         ASPECTS.register(name, instance)
+        return cls
+
+    return decorator
+
+
+def register_profiler(
+    name: str,
+    *,
+    aliases: Iterable[str] = (),
+    version: str = "1.0",
+) -> Callable[[TProfiler], TProfiler]:
+    """Returns a class decorator that registers a wrapper profiler.
+
+    The decorator instantiates the class once, sets its ``name`` and
+    ``version`` attributes and stores it in ``PROFILERS`` under ``name``.
+
+    Args:
+        name: Profiler name to register under (e.g. ``"nsys"``).
+        aliases: Optional alternate names that resolve to ``name``.
+        version: Wrapper version, used when the class does not define one.
+
+    Returns:
+        The decorator; it returns the class unchanged.
+    """
+
+    def decorator(cls: TProfiler) -> TProfiler:
+        """Instantiates and registers ``cls``; returns it unchanged."""
+        instance = cls()
+        instance.name = name
+        instance.version = getattr(instance, "version", version)
+        if not hasattr(instance, "description"):
+            instance.description = ""
+        PROFILERS.register(name, instance, aliases=aliases)
         return cls
 
     return decorator
