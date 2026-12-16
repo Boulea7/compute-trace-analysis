@@ -8,7 +8,6 @@ from typing import Any
 
 import yaml
 
-from cta import _device
 from cta import models
 from cta.ingest import discovery
 
@@ -117,15 +116,9 @@ def load_manifest(
             config_section.get("collective_algorithm", "ring")
         ),
         alpha=float(config_section.get("alpha", 0.05)),
-        plots=[dict(plot_spec) for plot_spec in manifest.get("plots", [])],
         ranks=_optional_int_tuple(config_section, "ranks"),
         devices=_optional_int_tuple(config_section, "devices"),
         scope_depth=_optional_int(config_section, "scope_depth"),
         cache_dir=cache_dir,
-        accelerator=(
-            _device.check(str(config_section["accelerator"]))
-            if "accelerator" in config_section
-            else "auto"
-        ),
     )
     return tuple(groups), config

@@ -13,7 +13,6 @@ import struct
 
 import numpy as np
 import polars as pl
-import pyarrow as pa
 
 from cta import models
 from cta import plugins
@@ -257,21 +256,6 @@ _COMM_TYPES = {0: "", 1: "SEND", 2: "RECV"}
 _DEPENDENCY_KINDS = {0: "requires", 1: "irequires"}
 
 
-def _names(name_end: np.ndarray, name_bytes: np.ndarray) -> pl.Series:
-    """Returns the op names held as end offsets into one buffer of bytes."""
-    if len(name_end) == 0:
-        return pl.Series([], dtype=pl.String)
-    offsets = np.concatenate(
-        (np.zeros(1, dtype=np.int64), name_end.astype(np.int64))
-    )
-    array = pa.Array.from_buffers(
-        pa.large_string(),
-        len(name_end),
-        [None, pa.py_buffer(offsets), pa.py_buffer(name_bytes)],
-    )
-    return pl.Series(pl.from_arrow(array))
-
-
 def parse_goal_text(path: pathlib.Path) -> tuple[pl.DataFrame, pl.DataFrame]:
     """Parses a GOAL text schedule into ``nodes`` and ``edges`` frames.
 
@@ -295,7 +279,9 @@ def parse_goal_text(path: pathlib.Path) -> tuple[pl.DataFrame, pl.DataFrame]:
         {
             "rank": columns["rank"],
             "node_id": columns["node_id"],
-            "name": _names(columns["name_end"], columns["name_bytes"]),
+            "name": common.strings_from_ends(
+                columns["name_end"], columns["name_bytes"]
+            ),
             "op_class": op_class.replace_strict(
                 _OP_CLASSES, return_dtype=pl.String
             ),

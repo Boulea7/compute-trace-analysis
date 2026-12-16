@@ -10,6 +10,7 @@ import polars as pl
 from cta import models
 from cta import plugins
 from cta.analysis import stats
+from cta.ingest import cache
 
 # Summary metric and the ``ncu_kernels`` column it duration-weights.
 _WEIGHTED_METRIC_COLUMNS = (
@@ -166,7 +167,7 @@ class RooflineAspect(plugins.Aspect):
             group_kernels: list[pl.DataFrame] = []
             group_findings: list[pl.DataFrame] = []
             for table_paths in tables[group.group_id]:
-                kernels = pl.read_parquet(table_paths["ncu.ncu_kernels"])
+                kernels = cache.read_table(table_paths["ncu.ncu_kernels"])
                 if kernels.is_empty():
                     continue
                 total_ns = float(kernels["duration_ns"].sum() or 0.0)
@@ -200,7 +201,7 @@ class RooflineAspect(plugins.Aspect):
                         )
                 group_kernels.append(kernels)
                 if "ncu.ncu_findings" in table_paths:
-                    findings = pl.read_parquet(table_paths["ncu.ncu_findings"])
+                    findings = cache.read_table(table_paths["ncu.ncu_findings"])
                     if findings.height:
                         group_findings.append(findings)
 

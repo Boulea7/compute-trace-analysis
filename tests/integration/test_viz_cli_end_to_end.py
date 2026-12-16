@@ -235,9 +235,6 @@ trials = ["cand_0.json", "cand_1.json", "cand_2.json", "cand_3.json"]
     assert float(row["delta"]) < -1.5
     assert not report.violations
 
-    pandas_summary = report.to_pandas("latency")
-    assert len(pandas_summary) == summary.height
-
 
 def test_cli_end_to_end_workflow(tmp_path: pathlib.Path) -> None:
     demo_dir = _populate_demo(tmp_path / "demo")
@@ -529,7 +526,7 @@ def test_cli_plot_kinds_and_static_rendering(
     cache_dir = tmp_path / "cli_cache"
     plot_dir = tmp_path / "plots"
 
-    # Test violin across all 3 static Matplotlib formats: pdf, png, svg
+    # Test step_compare across all 3 static Matplotlib formats: pdf, png, svg
     for fmt in ("pdf", "png", "svg"):
         res = cli_runner.invoke(
             cli_app.app,
@@ -538,7 +535,7 @@ def test_cli_plot_kinds_and_static_rendering(
                 str(demo_dir / "gpu_bundle_fp16"),
                 str(demo_dir / "gpu_bundle_int8"),
                 "--kind",
-                "violin",
+                "step_compare",
                 "--format",
                 fmt,
                 "--out-dir",
@@ -548,12 +545,18 @@ def test_cli_plot_kinds_and_static_rendering(
             ],
         )
         assert res.exit_code == 0, res.output
-        out_file = plot_dir / f"violin.{fmt}"
+        out_file = plot_dir / f"step_compare.{fmt}"
         assert out_file.exists()
         assert out_file.stat().st_size > 500
 
-    # Test boxplot, line_plot, and aliases (box, line, violinplot)
-    for kind in ("boxplot", "box", "line_plot", "line", "violinplot"):
+    # Test core plot kinds and aliases
+    for kind in (
+        "step_trace",
+        "timeline",
+        "overlap_timeline",
+        "topk",
+        "tornado",
+    ):
         res = cli_runner.invoke(
             cli_app.app,
             [

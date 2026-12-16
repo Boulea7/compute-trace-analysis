@@ -364,12 +364,12 @@ def _network_ops(
     comm_indices = np.flatnonzero(comm_mask)
     collective: pl.DataFrame | None = None
     if len(comm_indices):
-        kernel_names = kernels["name"].to_list()
+        comm_names = kernels["name"].gather(comm_indices).to_list()
         coll_rows: list[int] = []
         coll_ops: list[str] = []
-        for idx in comm_indices.tolist():
+        for idx, kname in zip(comm_indices.tolist(), comm_names, strict=True):
             hlo_op = names[int(hlo_op_codes[idx])]
-            logical = _xla_collective_op(kernel_names[idx], hlo_op)
+            logical = _xla_collective_op(kname, hlo_op)
             if logical is not None:
                 coll_rows.append(idx)
                 coll_ops.append(logical)

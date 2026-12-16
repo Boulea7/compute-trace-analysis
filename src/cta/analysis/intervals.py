@@ -113,78 +113,16 @@ def compute_timeline_overlap(
         The breakdown. Without valid intervals, the whole window (0 unless
         both bounds are given) is idle; an empty window gives all zeros.
     """
-    compute_start = np.asarray(compute_starts, dtype=np.int64)
-    compute_end = np.asarray(compute_ends, dtype=np.int64)
-    comm_start = np.asarray(comm_starts, dtype=np.int64)
-    comm_end = np.asarray(comm_ends, dtype=np.int64)
-
-    is_valid_compute = compute_end > compute_start
-    compute_start = compute_start[is_valid_compute]
-    compute_end = compute_end[is_valid_compute]
-    is_valid_comm = comm_end > comm_start
-    comm_start = comm_start[is_valid_comm]
-    comm_end = comm_end[is_valid_comm]
-
-    num_compute, num_comm = len(compute_start), len(comm_start)
-    if num_compute == 0 and num_comm == 0:
-        idle_window_ns = (
-            max(0, (window_end - window_start))
-            if (window_start is not None and window_end is not None)
-            else 0
+    window_ns, compute_only_ns, comm_only_ns, overlap_ns, idle_ns = (
+        fast_analysis.timeline_overlap(
+            compute_starts,
+            compute_ends,
+            comm_starts,
+            comm_ends,
+            window_start=window_start,
+            window_end=window_end,
         )
-        return OverlapBreakdown(idle_window_ns, 0, 0, 0, idle_window_ns)
-
-    if num_compute and num_comm:
-        all_starts = np.concatenate([compute_start, comm_start])
-        all_ends = np.concatenate([compute_end, comm_end])
-    elif num_compute:
-        all_starts, all_ends = compute_start, compute_end
-    else:
-        all_starts, all_ends = comm_start, comm_end
-    start_ns = (
-        int(np.min(all_starts)) if window_start is None else int(window_start)
     )
-    end_ns = int(np.max(all_ends)) if window_end is None else int(window_end)
-    if end_ns <= start_ns:
-        return OverlapBreakdown(0, 0, 0, 0, 0)
-
-    if num_compute:
-        compute_start = np.clip(compute_start, start_ns, end_ns)
-        compute_end = np.clip(compute_end, start_ns, end_ns)
-    if num_comm:
-        comm_start = np.clip(comm_start, start_ns, end_ns)
-        comm_end = np.clip(comm_end, start_ns, end_ns)
-
-    # Each boundary is an event that opens (+1) or closes (-1) an interval
-    # of one class; the running sum is the number of active intervals.
-    times = np.concatenate([compute_start, compute_end, comm_start, comm_end])
-    compute_delta = np.concatenate(
-        [
-            np.ones(num_compute, dtype=np.int32),
-            -np.ones(num_compute, dtype=np.int32),
-            np.zeros(2 * num_comm, dtype=np.int32),
-        ]
-    )
-    comm_delta = np.concatenate(
-        [
-            np.zeros(2 * num_compute, dtype=np.int32),
-            np.ones(num_comm, dtype=np.int32),
-            -np.ones(num_comm, dtype=np.int32),
-        ]
-    )
-
-    order = np.argsort(times, kind="mergesort")
-    segment_ns = np.diff(times[order])
-    is_compute_active = np.cumsum(compute_delta[order])[:-1] > 0
-    is_comm_active = np.cumsum(comm_delta[order])[:-1] > 0
-
-    overlap_ns = int(np.sum(segment_ns[is_compute_active & is_comm_active]))
-    compute_only_ns = int(
-        np.sum(segment_ns[is_compute_active & ~is_comm_active])
-    )
-    comm_only_ns = int(np.sum(segment_ns[~is_compute_active & is_comm_active]))
-    window_ns = end_ns - start_ns
-    idle_ns = max(0, window_ns - (overlap_ns + compute_only_ns + comm_only_ns))
     return OverlapBreakdown(
         window_ns, compute_only_ns, comm_only_ns, overlap_ns, idle_ns
     )

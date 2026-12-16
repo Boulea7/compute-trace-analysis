@@ -1,4 +1,4 @@
-"""Nsight Compute plot kinds: roofline, occupancy, throughput and stalls."""
+"""Nsight Compute plot kinds: roofline and warp stall breakdown."""
 
 from __future__ import annotations
 
@@ -13,22 +13,14 @@ from cta.viz import registry
 from cta.viz import theme
 from cta.viz.kinds import chart_helpers
 
-# Nsight Compute throughput columns and their legend names, in colour order.
-_THROUGHPUT_SERIES = (
-    ("sm_throughput_pct", "SM"),
-    ("dram_throughput_pct", "DRAM"),
-    ("mem_throughput_pct", "memory (max unit)"),
-    ("tensor_pipe_pct", "tensor pipe"),
-)
+# Smallest value drawn on the roofline's log axes.
+_LOG_AXIS_FLOOR = 1e-3
 
 
 def _longest_kernels(
     kernels: pl.DataFrame, label: str, count: int
 ) -> pl.DataFrame:
-    """Returns the `count` longest profiled kernels of one group.
-
-    Kernel ids restart at 0 in every report, so groups are never pooled.
-    """
+    """Returns the `count` longest profiled kernels of one group."""
     return (
         kernels.filter(pl.col("label") == label)
         .sort("duration_ns", descending=True)
@@ -45,170 +37,6 @@ def _ranked_kernel_names(kernels: pl.DataFrame) -> list[str]:
     ]
 
 
-def _marker_sizes(
-    kernels: pl.DataFrame, size_column: str
-) -> list[float] | None:
-    """Scales marker sizes to 6..36 by a column.
-
-    Returns None when sizing is off (``none``), or the column is missing or
-    all null.
-    """
-    if (
-        size_column == "none"
-        or size_column not in kernels.columns
-        or not kernels[size_column].drop_nulls().len()
-    ):
-        return None
-    magnitudes = kernels[size_column].fill_null(0).to_numpy().astype(float)
-    return (6 + 30 * magnitudes / max(magnitudes.max(), 1e-9)).tolist()
-
-
-@registry.register_plot(
-    "occupancy",
-    group="kernels",
-    title="Occupancy vs duration (Nsight Compute)",
-    needs="Nsight Compute data",
-    options={
-        "x": registry.Opt("str", "occupancy_pct", "ncu column on x."),
-        "y": registry.Opt("str", "duration_ns", "ncu column on y."),
-        "size": registry.Opt(
-            "str",
-            "dram_bytes",
-            "Column that scales the marker (none to disable).",
-        ),
-        "logy": registry.Opt("bool", True, "Log y axis."),
-    },
-)
-def occupancy(ctx: context.DataContext, options: dict[str, Any]) -> ir.Chart:
-    """Plots achieved occupancy against duration per profiled kernel.
-
-    Points are coloured by kernel family and sized by DRAM traffic (or the
-    `size` column); each group gets its own panel.
-
-    Args:
-        ctx: Data access for the report being plotted.
-        options: Resolved options of this kind.
-
-    Returns:
-        A chart of at most two columns with one panel per group.
-
-    Raises:
-        NotApplicableError: The x or y column is missing, or no kernel has
-            values in both.
-    """
-    kernels = ctx.frame("ncu_kernels", options)
-    x_column, y_column = options["x"], options["y"]
-    for column in (x_column, y_column):
-        if column not in kernels.columns:
-            raise registry.NotApplicableError(
-                f"ncu table has no column '{column}':"
-                f" {', '.join(kernels.columns)}"
-            )
-    families = sorted(kernels["op_family"].unique().to_list())
-    panels = []
-    labels = chart_helpers.unique_in_order(kernels, "label")
-    for panel_index, label in enumerate(labels):
-        traces = []
-        for family_index, family in enumerate(families):
-            family_kernels = kernels.filter(
-                (pl.col("label") == label) & (pl.col("op_family") == family)
-            ).drop_nulls([x_column, y_column])
-            if family_kernels.is_empty():
-                continue
-            kernel_names = [
-                str(name)[:40]
-                for name in family_kernels["canonical_name"].to_list()
-            ]
-            traces.append(
-                ir.Trace(
-                    "scatter",
-                    x=family_kernels[x_column].to_list(),
-                    y=family_kernels[y_column].to_list(),
-                    name=family,
-                    size=_marker_sizes(family_kernels, options["size"]),
-                    style={"ci": family_index, "nolegend": panel_index > 0},
-                    text=kernel_names,
-                    meta={"label": label},
-                )
-            )
-        panels.append(
-            ir.Panel(
-                traces=traces,
-                title=label,
-                xlabel=x_column,
-                ylabel=y_column,
-                yscale="log" if options["logy"] else "linear",
-            )
-        )
-    if not any(panel.traces for panel in panels):
-        raise registry.NotApplicableError("no kernels with those columns")
-    return chart_helpers.grid("Kernel occupancy", panels, max_cols=2)
-
-
-@registry.register_plot(
-    "ncu_util",
-    group="kernels",
-    title="Throughput utilisation per kernel (Nsight Compute)",
-    needs="Nsight Compute data",
-    options={
-        "top_k": registry.Opt(
-            "int", 12, "Kernels shown per group (by duration)."
-        )
-    },
-)
-def ncu_util(ctx: context.DataContext, options: dict[str, Any]) -> ir.Chart:
-    """Plots throughput (% of peak) of each group's longest kernels.
-
-    Shows SM, DRAM, memory and tensor-pipe throughput side by side, which
-    tells what limits each kernel.
-
-    Args:
-        ctx: Data access for the report being plotted.
-        options: Resolved options of this kind.
-
-    Returns:
-        A chart of at most two columns with one panel per group.
-
-    Raises:
-        NotApplicableError: No throughput column has data.
-    """
-    kernels = ctx.frame("ncu_kernels", options)
-    panels = []
-    labels = chart_helpers.unique_in_order(kernels, "label")
-    for panel_index, label in enumerate(labels):
-        longest = _longest_kernels(kernels, label, int(options["top_k"]))
-        kernel_names = _ranked_kernel_names(longest)
-        traces = []
-        for series_index, (column, series_name) in enumerate(
-            _THROUGHPUT_SERIES
-        ):
-            if (
-                column not in longest.columns
-                or not longest[column].drop_nulls().len()
-            ):
-                continue
-            traces.append(
-                ir.Trace(
-                    "barh",
-                    x=longest[column].fill_null(0).to_list(),
-                    y=kernel_names,
-                    name=series_name,
-                    style={"ci": series_index, "nolegend": panel_index > 0},
-                    meta={"label": label},
-                )
-            )
-        panels.append(
-            ir.Panel(
-                traces=traces, title=label, xlabel="% of peak", invert_y=True
-            )
-        )
-    if not any(panel.traces for panel in panels):
-        raise registry.NotApplicableError("ncu table has no throughput columns")
-    return chart_helpers.grid(
-        "Throughput utilisation (% of peak)", panels, max_cols=2
-    )
-
-
 @registry.register_plot(
     "stalls",
     group="kernels",
@@ -221,20 +49,7 @@ def ncu_util(ctx: context.DataContext, options: dict[str, Any]) -> ir.Chart:
     },
 )
 def stalls(ctx: context.DataContext, options: dict[str, Any]) -> ir.Chart:
-    """Plots the memory vs compute share of warp stalls.
-
-    Covers each group's longest kernels as stacked horizontal bars.
-
-    Args:
-        ctx: Data access for the report being plotted.
-        options: Resolved options of this kind.
-
-    Returns:
-        A chart of at most two columns with one panel per group.
-
-    Raises:
-        NotApplicableError: Either stall column is missing or all null.
-    """
+    """Plots the memory vs compute share of warp stalls."""
     kernels = ctx.frame("ncu_kernels", options)
     for column in ("stall_mem_pct", "stall_compute_pct"):
         if (
@@ -274,10 +89,6 @@ def stalls(ctx: context.DataContext, options: dict[str, Any]) -> ir.Chart:
     return chart_helpers.grid("Warp stalls", panels, max_cols=2)
 
 
-# Smallest value drawn on the roofline's log axes.
-_LOG_AXIS_FLOOR = 1e-3
-
-
 @registry.register_plot(
     "roofline",
     group="kernels",
@@ -294,22 +105,7 @@ _LOG_AXIS_FLOOR = 1e-3
     needs="aspect roofline (Nsight Compute data)",
 )
 def roofline(ctx: context.DataContext, options: dict[str, Any]) -> ir.Chart:
-    """Plots arithmetic intensity against achieved TFLOP/s per kernel.
-
-    For a pair, a line connects each kernel's baseline and candidate points.
-    With both peaks given, the roofline itself is drawn.
-
-    Args:
-        ctx: Data access for the report being plotted.
-        options: Resolved options of this kind.
-
-    Returns:
-        A one-panel log-log chart.
-
-    Raises:
-        NotApplicableError: The report lacks the roofline aspect or
-            kernels with FLOP/byte data.
-    """
+    """Plots arithmetic intensity against achieved TFLOP/s per kernel."""
     if not ctx.has_aspect("roofline"):
         raise registry.NotApplicableError(
             "Roofline plot requires 'roofline' aspect"
@@ -356,8 +152,6 @@ def roofline(ctx: context.DataContext, options: dict[str, Any]) -> ir.Chart:
         )
     if options.get("peak_tflops") and options.get("peak_bw_gbs"):
         intensities = np.logspace(-2, 4, 80)
-        # Attainable TFLOP/s: the compute roof, or the bandwidth in TB/s
-        # times the arithmetic intensity.
         attainable_tflops = np.minimum(
             options["peak_tflops"], options["peak_bw_gbs"] / 1e3 * intensities
         )

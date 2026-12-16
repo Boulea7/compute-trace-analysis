@@ -14,7 +14,7 @@ cd compute-trace-analysis
 pip install -e .
 ```
 
-The default install keeps to the packages the command line and static Matplotlib plotting need (`polars`, `pyarrow`, `numpy`, `orjson`, `scipy`, `matplotlib`, `typer`, `rich`). Optional extras: `.[pandas]`, `.[ncu]` (for `.ncu-rep` binary reports), `.[jax]` (optional upstream `xprof`), `.[gpu]` (Polars CUDA GPU engine on Linux), `.[all]`, and `.[dev]` for contributing.
+The default install keeps to 6 lightweight core packages (`polars`, `numpy`, `orjson`, `pyyaml`, `typer`, `rich`) — zero `pyarrow`, `scipy`, `pandas`, or `matplotlib` required. Optional extras: `.[viz]` (static Matplotlib PDF/SVG/PNG plots), `.[ncu]` (for `.ncu-rep` binary reports), `.[jax]` (optional upstream `xprof`), `.[all]`, and `.[dev]` for contributing.
 
 The build reads optional environment variables: `CTA_BUILD_JOBS` and `CTA_BUILD_DIR`. They are documented at the top of `hatch_build.py`.
 
@@ -29,15 +29,10 @@ cta compare baseline.json.gz candidate.json.gz --labels Baseline,Candidate --war
 cta compare a b --aspects network,kernels              # pick aspects; `cta list` shows them
 cta compare a b --gate "mean_step_ms:+5%"              # exit code 2 if a metric regresses by more than 5%
 cta verify-equivalence trace_a trace_b                 # check traffic/DAG equivalence across formats
-cta plot path/to/trace --kind breakdown --format svg   # render static Matplotlib figures (PDF/SVG/PNG)
-cta profile nsys --analyze -- python train.py          # run a vendor profiler with the flags CTA needs
+cta plot path/to/trace --kind breakdown --format svg   # render static Matplotlib figures (needs `.[viz]`)
 ```
 
 Add `--out-dir DIR --export markdown,csv,json,pdf` to write reports, and `--format json` to print one. `cta --help` and `cta <command> --help` list everything else.
-
-### Optional GPU Acceleration
-
-`--accelerator auto|cpu|cuda` (also `AnalysisConfig.accelerator` and the `accelerator=` argument of `cta.analyze` and `cta.compare`) enables Polars' CUDA GPU engine (`pip install --extra-index-url=https://pypi.nvidia.com ".[gpu]"`) for large kernel-table aggregations on Linux. The CPU is always the fallback: if CUDA or `cudf-polars` is unavailable, CTA falls back cleanly with a warning.
 
 Python:
 
@@ -78,8 +73,7 @@ src/cta/
   analysis/               kernel-name alignment, intervals, step slicing, DAGs, statistics
   aspects/                device, distributed, edge and network comparisons
   export/                 Markdown, JSON, CSV and Matplotlib figures; the terminal view
-  viz/                    the plot kind registry, data context, kinds and Matplotlib renderer
-  profiling/              one runner per vendor profiler (cta profile)
+  viz/                    lazy plot kind registry, data context, 16 core plots and Matplotlib renderer
   cli/commands/           one module per command
 tests/unit/               laid out like src/cta; tests/integration runs the CLI end to end
 ```

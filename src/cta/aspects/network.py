@@ -12,6 +12,7 @@ from cta import table_schemas
 from cta.analysis import network
 from cta.analysis import stats
 from cta.analysis import step_slicing
+from cta.ingest import cache
 
 
 @plugins.register_aspect(
@@ -110,11 +111,11 @@ def _read_ops(
         key = f"{trace_format}.network_ops"
         if key not in table_paths:
             continue
-        ops = pl.read_parquet(table_paths[key])
+        ops = cache.read_table(table_paths[key])
         steps_key = f"{trace_format}.steps"
         if steps_key in table_paths:
             _, ops = step_slicing.slice_steps_and_kernels(
-                pl.read_parquet(table_paths[steps_key]), ops, config
+                cache.read_table(table_paths[steps_key]), ops, config
             )
         return ops
     return pl.DataFrame(schema=table_schemas.NETWORK_OPS)

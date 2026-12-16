@@ -10,6 +10,7 @@ import polars as pl
 from cta import models
 from cta import plugins
 from cta.analysis import stats
+from cta.ingest import cache
 
 
 def _count_bundle_queries(
@@ -32,7 +33,7 @@ def _count_bundle_queries(
     for trace_format in ("trtexec_timing", "nsys", "kineto", "jax"):
         steps_key = f"{trace_format}.steps"
         if steps_key in table_paths:
-            steps = pl.read_parquet(table_paths[steps_key])
+            steps = cache.read_table(table_paths[steps_key])
             # One query per step; with several ranks/reports count the steps
             # of a single rank, not their sum.
             total_steps = (
@@ -104,7 +105,7 @@ class EnergyAspect(plugins.Aspect):
                 "max_gpu_temp_c": [],
             }
             for table_paths in tables[group.group_id]:
-                samples = pl.read_parquet(table_paths["jtop.samples"])
+                samples = cache.read_table(table_paths["jtop.samples"])
                 if samples.is_empty():
                     continue
                 # One telemetry file per device: energies add, the run lasts

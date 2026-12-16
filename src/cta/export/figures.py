@@ -9,6 +9,7 @@ from __future__ import annotations
 import functools
 import pathlib
 
+from cta import _optional
 from cta import models
 from cta.export import writers
 from cta.viz import registry
@@ -18,6 +19,7 @@ def _write_figures(
     report: models.Report, out_dir: pathlib.Path, extension: str
 ) -> dict[str, pathlib.Path]:
     """Writes one ``<kind>.<extension>`` per exported kind that applies."""
+    _optional.require("matplotlib", extra="viz", purpose="exporting figures")
     written: dict[str, pathlib.Path] = {}
     for kind in registry.exported_kinds():
         figure_path = out_dir / f"{kind}.{extension}"

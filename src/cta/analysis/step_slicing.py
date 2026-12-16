@@ -13,6 +13,7 @@ import numpy as np
 import polars as pl
 
 from cta import models
+from cta.ingest import cache
 
 # Formats whose adapters write a ``<format>.steps`` table, in the order
 # ``pick_timeline_tables`` tries them.
@@ -47,31 +48,11 @@ def _kernels_in_steps(
     ).drop("_ok", "_w0", "_w1")
 
 
-def slice_steps_and_kernels(
+def _slice_steps_and_kernels_impl(
     steps: pl.DataFrame,
     kernels: pl.DataFrame,
     config: models.AnalysisConfig,
 ) -> tuple[pl.DataFrame, pl.DataFrame]:
-    """Restricts steps and kernels to the requested ranks, devices and steps.
-
-    Applies ``--ranks``/``--devices`` first, then ``--warmup-steps`` and
-    ``--max-steps`` per rank (ranks have independent clocks). A kernel is
-    kept when its (rank, step) was kept or when it lies inside its rank's
-    window of kept steps. If no rank has more steps than ``--warmup-steps``,
-    emits a ``RuntimeWarning`` and skips nothing.
-
-    Args:
-        steps: Step table with ``rank``, ``step``, ``start_ns`` and
-            ``end_ns`` columns.
-        kernels: Kernel table with ``rank``, ``device``, ``step``,
-            ``start_ns`` and ``end_ns`` columns; may be empty. A table with
-            no ``device`` column (host calls) is not filtered by device.
-        config: Comparison settings that select ranks, devices and steps.
-
-    Returns:
-        The kept steps (sorted by rank and start time when any remain) and
-        the kept kernels.
-    """
     if config.ranks is not None:
         steps = steps.filter(pl.col("rank").is_in(list(config.ranks)))
         if kernels.height:
@@ -94,7 +75,7 @@ def slice_steps_and_kernels(
             f"{steps_on_longest_rank} step(s) "
             "(no NVTX step markers?); nothing was skipped.",
             RuntimeWarning,
-            stacklevel=2,
+            stacklevel=3,
         )
     elif config.warmup_steps > 0:
         kept_steps = kept_steps.filter(pl.col("_i") > config.warmup_steps)
@@ -111,6 +92,28 @@ def slice_steps_and_kernels(
     if kernels.is_empty() or kept_steps.height == steps.height:
         return kept_steps, kernels
     return kept_steps, _kernels_in_steps(kernels, kept_steps)
+
+
+def slice_steps_and_kernels(
+    steps: pl.DataFrame,
+    kernels: pl.DataFrame,
+    config: models.AnalysisConfig,
+) -> tuple[pl.DataFrame, pl.DataFrame]:
+    """Restricts steps and kernels to the requested ranks, devices and steps."""
+    session = cache.active_session()
+    if session is None:
+        return _slice_steps_and_kernels_impl(steps, kernels, config)
+    key = (
+        id(steps),
+        id(kernels),
+        config.ranks,
+        config.devices,
+        config.warmup_steps,
+        config.max_steps,
+    )
+    return session.get_or_compute_slice(
+        key, lambda: _slice_steps_and_kernels_impl(steps, kernels, config)
+    )
 
 
 def gpu_metrics_in_steps(
@@ -151,31 +154,17 @@ def _read_if_present(
 ) -> pl.DataFrame:
     """Reads the ``key`` table, or returns an empty frame when it is absent."""
     if key in table_paths:
-        return pl.read_parquet(table_paths[key])
+        return cache.read_table(table_paths[key])
     return pl.DataFrame()
 
 
 def pick_timeline_tables(
     table_paths: dict[str, pathlib.Path],
 ) -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame]:
-    """Reads the step, kernel and runtime tables of one trial.
-
-    Uses the first format in ``TIMELINE_FORMATS`` that has a steps table.
-
-    Args:
-        table_paths: Mapping from ``<format>.<table>`` keys to Parquet paths for
-            one trial.
-
-    Returns:
-        The ``(steps, kernels, runtime)`` tables; a missing kernel or
-        runtime table is an empty frame.
-
-    Raises:
-        KeyError: If no timeline format has a steps table.
-    """
+    """Reads the step, kernel and runtime tables of one trial."""
     for trace_format in TIMELINE_FORMATS:
         if f"{trace_format}.steps" in table_paths:
-            steps = pl.read_parquet(table_paths[f"{trace_format}.steps"])
+            steps = cache.read_table(table_paths[f"{trace_format}.steps"])
             kernels = _read_if_present(table_paths, f"{trace_format}.kernels")
             runtime = _read_if_present(table_paths, f"{trace_format}.runtime")
             return steps, kernels, runtime

@@ -41,3 +41,13 @@ def solve_dag(
     edge_src: np.ndarray,
     edge_dst: np.ndarray,
 ) -> dict[str, Any]: ...
+def timeline_overlap(
+    compute_starts: np.ndarray,
+    compute_ends: np.ndarray,
+    comm_starts: np.ndarray,
+    comm_ends: np.ndarray,
+    has_w0: bool,
+    w0: int,
+    has_w1: bool,
+    w1: int,
+) -> tuple[int, int, int, int, int]: ...

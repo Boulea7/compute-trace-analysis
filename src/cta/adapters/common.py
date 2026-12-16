@@ -14,7 +14,9 @@ import zlib
 
 import numpy as np
 import polars as pl
-import pyarrow as pa
+
+from cta._fast import _arrow
+from cta.ingest import cache
 
 _RANK_RE = re.compile(r"(?:rank[_.-]?|\.r?)(\d+)(?:\.[^.]+)+$", re.IGNORECASE)
 
@@ -34,12 +36,13 @@ def peek_text(path: pathlib.Path, max_bytes: int = 8192) -> str:
 def write_tables(
     out_dir: pathlib.Path, tables: dict[str, pl.DataFrame]
 ) -> dict[str, pathlib.Path]:
-    """Writes tables as compressed Parquet files in out_dir."""
+    """Writes tables as LZ4 Parquet files and caches them in session RAM."""
     out_dir.mkdir(parents=True, exist_ok=True)
     table_paths: dict[str, pathlib.Path] = {}
     for table_name, table in tables.items():
         table_path = out_dir / f"{table_name}.parquet"
-        table.write_parquet(table_path, compression="zstd")
+        table.write_parquet(table_path, compression="lz4")
+        cache.put_table(table_path, table)
         table_paths[table_name] = table_path
     return table_paths
 
@@ -61,15 +64,13 @@ def infer_rank(path: pathlib.Path, fallback: int) -> int:
 
 
 def strings_from_ends(ends: np.ndarray, byte_buf: np.ndarray) -> pl.Series:
-    """Decodes flat UTF-8 string bytes with end offsets into a Polars Series."""
+    """Decodes flat UTF-8 string bytes with end offsets into a Polars Series.
+
+    Uses the zero-copy Arrow C Data Interface (``cta._fast._arrow``) directly,
+    with no dependency on ``pyarrow``.
+    """
     if len(ends) == 0:
         return pl.Series([], dtype=pl.String)
-    offsets = np.concatenate(
-        (np.zeros(1, dtype=np.int64), ends.astype(np.int64))
+    return pl.Series(
+        pl.from_arrow(_arrow.large_string_from_ends(ends, byte_buf))
     )
-    array = pa.Array.from_buffers(
-        pa.large_string(),
-        len(ends),
-        [None, pa.py_buffer(offsets), pa.py_buffer(byte_buf)],
-    )
-    return pl.Series(pl.from_arrow(array))

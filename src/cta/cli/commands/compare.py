@@ -128,19 +128,8 @@ def compare_command(
             help="Cache directory (default .cta_cache; overrides manifest).",
         ),
     ] = None,
-    accelerator: Annotated[
-        str,
-        typer.Option(
-            "--accelerator",
-            help=(
-                "Where to run: auto, cpu or cuda. A GPU that is missing "
-                "falls back to the CPU."
-            ),
-        ),
-    ] = "auto",
 ) -> None:
     """Compares two traces or bundles (baseline and candidate), or N of them."""
-    from cta import _device
     from cta import api
     from cta import engine
     from cta import gating
@@ -173,11 +162,6 @@ def compare_command(
                 "devices": tuple(output.split_comma_separated_ints(devices))
                 or None,
                 "cache_dir": cache_dir,
-                "accelerator": (
-                    _device.check(accelerator)
-                    if accelerator != "auto"
-                    else None
-                ),
             }
             for field_name, value in overrides.items():
                 if value is not None:
@@ -209,7 +193,6 @@ def compare_command(
                 devices=output.split_comma_separated_ints(devices),
                 cache_dir=cache_dir or pathlib.Path(".cta_cache"),
                 labels=output.split_comma_separated(labels),
-                accelerator=accelerator,
             )
     except (ValueError, FileNotFoundError, RuntimeError) as exc:
         # For example an unknown gate metric, no common formats or

@@ -9,6 +9,7 @@ import polars as pl
 from cta import models
 from cta import plugins
 from cta.analysis import stats
+from cta.ingest import cache
 
 # Lower-cased call-name patterns of the lock/sync and sleep/poll families.
 _LOCK_CALL_PATTERN = "mutex|cond|rwlock|sem|futex|spin"
@@ -61,7 +62,7 @@ class OsRuntimeAspect(plugins.Aspect):
             }
             trial_calls: list[pl.DataFrame] = []
             for table_paths in tables[group.group_id]:
-                osrt_calls = pl.read_parquet(table_paths["nsys.osrt"])
+                osrt_calls = cache.read_table(table_paths["nsys.osrt"])
                 if osrt_calls.is_empty():
                     continue
                 metric_values["total_osrt_ms"].append(

@@ -37,32 +37,26 @@ classifiers = [
 ]
 dependencies = [
     "polars>=1.0.0",
-    "pyarrow>=15.0.0",
     "numpy>=1.26.0",
     "orjson>=3.10.0",
-    "scipy>=1.12.0",
     "pyyaml>=6.0.1",
     "typer>=0.12.0",
     "rich>=13.7.0",
-    "matplotlib>=3.8.0",
 ]
 
 [project.optional-dependencies]
-pandas = ["pandas>=2.1.0"]
+viz = ["matplotlib>=3.8.0"]  # static PDF/SVG/PNG plots (`cta plot`, `--export pdf,svg,png`)
 ncu = ["ncu-report>=2026.2.0"]  # NVIDIA's native .ncu-rep reader (wheels for macOS, Linux, Windows)
 jax = ["xprof>=2.24.2"]  # optional upstream xprof tools (CTA reads .xplane.pb, .pftrace and Chrome traces directly)
-# Run table queries on an NVIDIA GPU (`--accelerator cuda`) with Polars' GPU engine; Linux and CUDA only. Needs
-# NVIDIA's package index: pip install --extra-index-url=https://pypi.nvidia.com ".[gpu]". Not part of `all`.
-gpu = ["polars[gpu]>=1.0.0"]
-# The extras that add no heavy dependency (not jax or ncu, which pull in large or platform-bound packages).
+# The extras that add no platform-bound dependency.
 all = [
-    "pandas>=2.1.0",
+    "matplotlib>=3.8.0",
 ]
 dev = [
     "cython>=3.0",
     "hatchling",
     "setuptools>=68",
-    "pandas>=2.1.0",
+    "matplotlib>=3.8.0",
     "pytest>=8.0.0",
     "pytest-cov>=5.0.0",
     "ruff>=0.5.0",
@@ -128,12 +122,7 @@ exclude = ["scripts"]
 # Third-party packages without type information. Only these may be missing:
 # a missing first-party module is an error.
 module = [
-    "jax.*",
-    "jtop",
-    "pandas.*",
-    "pyarrow.*",
-    "scipy.*",
-    "torch.*",
+    "matplotlib.*",
 ]
 ignore_missing_imports = true
 

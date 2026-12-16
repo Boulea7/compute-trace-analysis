@@ -96,24 +96,10 @@ class KinetoAdapter:
                 step_frames.append(shard_steps)
             op_frames.append(shard_ops)
 
-        if kernel_frames:
-            kernels = pl.concat(kernel_frames).sort("rank", "start_ns")
-        else:
-            kernels = pl.DataFrame(schema=table_schemas.KERNELS)
-        if step_frames:
-            steps = pl.concat(step_frames).sort("rank", "start_ns")
-        else:
-            steps = pl.DataFrame(schema=table_schemas.STEPS)
-        network_ops = (
-            pl.concat(op_frames).sort("rank", "start_ns")
-            if op_frames
-            else pl.DataFrame(schema=table_schemas.NETWORK_OPS)
-        )
-        calls = (
-            pl.concat(call_frames).sort("rank", "start_ns")
-            if call_frames
-            else pl.DataFrame(schema=table_schemas.RUNTIME_CALLS)
-        )
+        kernels = _concat_sorted(kernel_frames, table_schemas.KERNELS)
+        steps = _concat_sorted(step_frames, table_schemas.STEPS)
+        network_ops = _concat_sorted(op_frames, table_schemas.NETWORK_OPS)
+        calls = _concat_sorted(call_frames, table_schemas.RUNTIME_CALLS)
         runtime_rows = [
             {"name": name, "duration_ns": duration_ns, "calls": calls}
             for name, (duration_ns, calls) in runtime_totals.items()
@@ -130,6 +116,21 @@ class KinetoAdapter:
                 "runtime_calls": calls,
             },
         )
+
+
+def _concat_sorted(
+    frames: list[pl.DataFrame], schema: pl.Schema
+) -> pl.DataFrame:
+    """Concatenates non-empty shard frames, sorting only if out of order."""
+    non_empty = [frame for frame in frames if frame.height]
+    if not non_empty:
+        return pl.DataFrame(schema=schema)
+    if len(non_empty) == 1:
+        only = non_empty[0]
+        if only["start_ns"].is_sorted():
+            return only
+        return only.sort("rank", "start_ns")
+    return pl.concat(non_empty).sort("rank", "start_ns")
 
 
 def _shard_rank(columns: dict[str, Any], path: pathlib.Path, index: int) -> int:

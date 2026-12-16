@@ -10,6 +10,9 @@ class ProtoFrameSplitter:
 def decode_xplane(
     payload: memoryview | bytes | bytearray,
 ) -> tuple[str, list[Any], dict[int, Any], dict[int, str]]: ...
+def parse_xplane_fast(
+    payload: memoryview | bytes | bytearray,
+) -> dict[str, Any] | None: ...
 def decode_perfetto_packet(
     payload: memoryview | bytes | bytearray,
 ) -> dict[str, Any]: ...

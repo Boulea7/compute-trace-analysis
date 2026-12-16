@@ -12,6 +12,7 @@ from cta import plugins
 from cta.analysis import intervals
 from cta.analysis import stats
 from cta.analysis import step_slicing
+from cta.ingest import cache
 
 # Summary metric and the regex its lower-cased GPU-metric names match.
 _GPU_METRIC_PATTERNS = (
@@ -159,7 +160,7 @@ class OverlapAspect(plugins.Aspect):
 
                 if "nsys.gpu_metrics" in table_paths:
                     gpu_metrics = step_slicing.gpu_metrics_in_steps(
-                        pl.read_parquet(table_paths["nsys.gpu_metrics"]), steps
+                        cache.read_table(table_paths["nsys.gpu_metrics"]), steps
                     )
                     if gpu_metrics.height:
                         lower_name = pl.col("metric_name").str.to_lowercase()

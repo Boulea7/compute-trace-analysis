@@ -6,11 +6,11 @@ import pathlib
 
 import polars as pl
 
-from cta import _device
 from cta import models
 from cta import plugins
 from cta.analysis import stats
 from cta.analysis import step_slicing
+from cta.ingest import cache
 
 _KERNEL_FORMATS = ("nsys", "kineto", "jax")
 
@@ -59,16 +59,11 @@ def _category_ms(kernels: pl.DataFrame, category: str) -> float:
 
 def _time_by(kernels: pl.DataFrame, key: str) -> pl.DataFrame:
     """Sums kernel time (``duration_ms``) and ``launches`` per ``key``."""
-    return _device.collect(
-        kernels.lazy()
-        .group_by(key)
-        .agg(
-            (pl.col("duration_ns").sum().cast(pl.Float64) / 1e6).alias(
-                "duration_ms"
-            ),
-            pl.len().alias("launches"),
+    return kernels.group_by(key).agg(
+        (pl.col("duration_ns").sum().cast(pl.Float64) / 1e6).alias(
+            "duration_ms"
         ),
-        rows=kernels.height,
+        pl.len().alias("launches"),
     )
 
 
@@ -147,10 +142,10 @@ class KernelsAspect(plugins.Aspect):
                     for candidate in _KERNEL_FORMATS
                     if f"{candidate}.kernels" in table_paths
                 )
-                steps_raw = pl.read_parquet(
+                steps_raw = cache.read_table(
                     table_paths[f"{trace_format}.steps"]
                 )
-                kernels_raw = pl.read_parquet(
+                kernels_raw = cache.read_table(
                     table_paths[f"{trace_format}.kernels"]
                 )
                 _, kernels = step_slicing.slice_steps_and_kernels(

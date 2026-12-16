@@ -1,372 +1,23 @@
 """High-performance PyTorch Kineto Chrome trace reader.
 
-Combines a ``nogil`` Cython streaming JSON splitter (for strict punctuation
-checking and chunking independent of read block size) with Rust-backed
-``orjson`` parsing across worker threads and vectorized NumPy column merging.
+Combines a ``nogil`` Cython streaming JSON splitter with a single-pass ``nogil``
+Cython Chrome-event JSON parser across worker threads and vectorized NumPy /
+Cython correlation merging.
 """
 
 from __future__ import annotations
 
 from concurrent import futures
-import json
-import math
 import os
-import re
 import time
 from typing import Any
 
 import numpy as np
 import orjson
 
+from cta._fast import _json_events
 from cta._fast import _json_split
 from cta._fast import _stream
-
-_STEP_RE = re.compile(r"profilerstep#\s*(\d+)", re.IGNORECASE)
-_CPU_OP_CATS = frozenset({"cpu_op", "operator", "user_annotation"})
-_RUNTIME_CATS = frozenset({"cuda_runtime", "cuda_driver", "runtime"})
-_GPU_CATS = frozenset(
-    {"kernel", "gpu_memcpy", "gpu_memset", "memcpy", "memset"}
-)
-_I64_MAX = (1 << 63) - 1
-_I64_MIN = -(1 << 63)
-
-
-def _loads_json(data: bytes) -> Any:
-    """Parses JSON bytes using ``orjson``, falling back for >64-bit ints."""
-    try:
-        return orjson.loads(data)
-    except orjson.JSONDecodeError as exc:
-        if "Integer exceeds 64 bits" in str(exc):
-            try:
-                return json.loads(data)
-            except ValueError as py_exc:
-                raise ValueError(f"invalid JSON: {py_exc}") from py_exc
-        raise ValueError(f"invalid JSON: {exc}") from exc
-
-
-def _text_as_int(text: str) -> int:
-    """Parses a signed decimal integer from a short string, else 0."""
-    if not text or len(text) >= 40:
-        return 0
-    try:
-        val = int(text, 10)
-    except ValueError:
-        return 0
-    return val if _I64_MIN <= val <= _I64_MAX else 0
-
-
-def _read_time(val: Any) -> float:
-    """Validates a ``ts`` or ``dur`` field in microseconds."""
-    if isinstance(val, bool):
-        raise ValueError("ts and dur must be numbers")
-    if isinstance(val, (int, float)):
-        us = float(val)
-    elif isinstance(val, str):
-        if not val:
-            raise ValueError("ts and dur must be numbers")
-        try:
-            us = float(val)
-        except ValueError as exc:
-            raise ValueError("ts and dur must be numbers") from exc
-    else:
-        raise ValueError("ts and dur must be numbers")
-    if not (math.isfinite(us) and abs(us) < 4.0e15):
-        raise ValueError("ts and dur must be finite and below 4e15 us")
-    return us
-
-
-def _read_int(val: Any) -> tuple[int, bool]:
-    """Converts an arg value to ``(int64, is_exact_integer)``."""
-    if isinstance(val, bool) or val is None:
-        return 0, False
-    if isinstance(val, int):
-        if _I64_MIN <= val <= _I64_MAX:
-            return val, True
-        return 0, False
-    if isinstance(val, float):
-        if math.isfinite(val) and abs(val) < 9.2e18:
-            return int(val), False
-        return 0, False
-    if isinstance(val, str):
-        return _text_as_int(val), False
-    return 0, False
-
-
-def _normalize_tag(val: Any) -> tuple[int, int | str]:
-    """Normalizes a ``pid`` or ``tid`` into a canonical hashable tag."""
-    if val is None or isinstance(val, bool):
-        return 0, 0
-    if isinstance(val, int):
-        return 1, val
-    if isinstance(val, float):
-        if math.isfinite(val) and val == math.floor(val) and abs(val) < 9.2e18:
-            return 1, int(val)
-        return 2, f"{val:.17g}"
-    if isinstance(val, str):
-        return 2, val
-    return 0, 0
-
-
-def _tag_as_int(tag: tuple[int, int | str]) -> int:
-    """Converts a normalized tag to an integer fallback for stream/device."""
-    kind, val = tag
-    if kind == 1:
-        return int(val)
-    if kind == 2:
-        return _text_as_int(str(val))
-    return 0
-
-
-def _parse_chunk(chunk_bytes: bytes) -> dict[str, Any]:
-    """Parses one JSON array chunk into chunk-local column lists."""
-    events = _loads_json(chunk_bytes)
-    if not isinstance(events, list):
-        raise ValueError("invalid JSON: expected array of trace events")
-
-    name_map: dict[str, int] = {}
-    names: list[str] = []
-    nccl_flags: list[bool] = []
-    thread_map: dict[
-        tuple[tuple[int, int | str], tuple[int, int | str]], int
-    ] = {}
-    threads: list[tuple[tuple[int, int | str], tuple[int, int | str]]] = []
-
-    g_name: list[int] = []
-    g_cat: list[int] = []
-    g_start: list[int] = []
-    g_end: list[int] = []
-    g_bytes: list[int] = []
-    g_stream: list[int] = []
-    g_device: list[int] = []
-    g_corr: list[int] = []
-
-    c_row: list[int] = []
-    c_op: list[int] = []
-    c_dtype: list[int] = []
-    c_group: list[int] = []
-    c_in: list[int] = []
-    c_out: list[int] = []
-    c_size: list[int] = []
-
-    o_start: list[int] = []
-    o_end: list[int] = []
-    o_name: list[int] = []
-    o_thread: list[int] = []
-
-    s_id: list[int] = []
-    s_start: list[int] = []
-    s_end: list[int] = []
-
-    r_name: list[int] = []
-    r_dur: list[int] = []
-    r_calls: list[int] = []
-    r_slot: dict[int, int] = {}
-
-    l_corr: list[int] = []
-    l_start: list[int] = []
-    l_thread: list[int] = []
-
-    rc_name: list[int] = []
-    rc_start: list[int] = []
-    rc_end: list[int] = []
-    rc_thread: list[int] = []
-    rc_corr: list[int] = []
-
-    step_search = _STEP_RE.search
-    cpu_cats = _CPU_OP_CATS
-    rt_cats = _RUNTIME_CATS
-    gpu_cats = _GPU_CATS
-
-    def intern_name(text: str) -> int:
-        code = name_map.get(text)
-        if code is None:
-            code = len(names)
-            name_map[text] = code
-            names.append(text)
-            nccl_flags.append("nccl" in text.lower())
-        return code
-
-    def intern_thread(
-        pid_tag: tuple[int, int | str], tid_tag: tuple[int, int | str]
-    ) -> int:
-        key = (pid_tag, tid_tag)
-        tid = thread_map.get(key)
-        if tid is None:
-            tid = len(threads)
-            thread_map[key] = tid
-            threads.append(key)
-        return tid
-
-    for ev in events:
-        if not isinstance(ev, dict):
-            continue
-        ts_val = _read_time(ev["ts"]) if "ts" in ev else 0.0
-        dur_val = _read_time(ev["dur"]) if "dur" in ev else 0.0
-        if ev.get("ph") != "X":
-            continue
-        start = round(ts_val * 1000.0)
-        duration = round(dur_val * 1000.0)
-        if duration <= 0:
-            continue
-        end = start + duration
-
-        raw_cat = ev.get("cat")
-        cat = raw_cat.lower() if isinstance(raw_cat, str) else ""
-        raw_name = ev.get("name")
-        name = raw_name if isinstance(raw_name, str) else ""
-
-        pid_tag = _normalize_tag(ev.get("pid"))
-        tid_tag = _normalize_tag(ev.get("tid"))
-
-        args = ev.get("args")
-        has_corr = False
-        corr = 0
-        has_stream = False
-        stream = 0
-        has_bytes = False
-        nbytes = 0
-        has_device = False
-        device = 0
-        has_coll = False
-        coll = ""
-        coll_dtype = ""
-        coll_group = ""
-        coll_in = 0
-        coll_out = 0
-        coll_size = 0
-
-        if isinstance(args, dict):
-            if "correlation" in args:
-                has_corr = True
-                corr, _ = _read_int(args["correlation"])
-            if "stream" in args:
-                has_stream = True
-                stream, _ = _read_int(args["stream"])
-            if "bytes" in args:
-                has_bytes = True
-                nbytes, _ = _read_int(args["bytes"])
-            if "device" in args:
-                d_val, is_exact_int = _read_int(args["device"])
-                if is_exact_int:
-                    has_device = True
-                    device = d_val
-            raw_coll = args.get("Collective name")
-            if isinstance(raw_coll, str):
-                has_coll = True
-                coll = raw_coll
-                if "In msg nelems" in args:
-                    coll_in, _ = _read_int(args["In msg nelems"])
-                if "Out msg nelems" in args:
-                    coll_out, _ = _read_int(args["Out msg nelems"])
-                if "Group size" in args:
-                    coll_size, _ = _read_int(args["Group size"])
-                raw_dt = args.get("dtype")
-                if isinstance(raw_dt, str):
-                    coll_dtype = raw_dt
-                raw_pg = args.get("Process Group Name")
-                if isinstance(raw_pg, str):
-                    coll_group = raw_pg
-
-        step_match = step_search(name)
-        if step_match is not None:
-            if cat != "gpu_user_annotation":
-                digits = step_match.group(1)
-                step_val = 0
-                for ch in digits:
-                    if step_val < 100000000000000000:
-                        step_val = step_val * 10 + (ord(ch) - 48)
-                s_id.append(step_val)
-                s_start.append(start)
-                s_end.append(end)
-        elif cat in cpu_cats:
-            o_start.append(start)
-            o_end.append(end)
-            o_name.append(intern_name(name))
-            o_thread.append(intern_thread(pid_tag, tid_tag))
-        elif cat in rt_cats:
-            code = intern_name(name)
-            slot = r_slot.get(code)
-            if slot is None:
-                slot = len(r_name)
-                r_slot[code] = slot
-                r_name.append(code)
-                r_dur.append(0)
-                r_calls.append(0)
-            r_dur[slot] += duration
-            r_calls[slot] += 1
-            th_code = intern_thread(pid_tag, tid_tag)
-            rc_name.append(code)
-            rc_start.append(start)
-            rc_end.append(end)
-            rc_thread.append(th_code)
-            rc_corr.append(corr if has_corr else -1)
-            if has_corr:
-                l_corr.append(corr)
-                l_start.append(start)
-                l_thread.append(th_code)
-
-        if cat in gpu_cats:
-            code = intern_name(name)
-            if "memcpy" in cat or "memset" in cat:
-                gcat = 2
-            elif nccl_flags[code]:
-                gcat = 1
-            else:
-                gcat = 0
-            g_name.append(code)
-            g_cat.append(gcat)
-            g_start.append(start)
-            g_end.append(end)
-            g_bytes.append(nbytes if has_bytes else 0)
-            g_stream.append(stream if has_stream else _tag_as_int(tid_tag))
-            g_device.append(device if has_device else _tag_as_int(pid_tag))
-            g_corr.append(corr if has_corr else -1)
-            if has_coll:
-                c_row.append(len(g_name) - 1)
-                c_op.append(intern_name(coll))
-                c_dtype.append(intern_name(coll_dtype))
-                c_group.append(intern_name(coll_group))
-                c_in.append(coll_in)
-                c_out.append(coll_out)
-                c_size.append(coll_size)
-
-    return {
-        "names": names,
-        "threads": threads,
-        "g_name": np.asarray(g_name, dtype=np.int32),
-        "g_cat": np.asarray(g_cat, dtype=np.int8),
-        "g_start": np.asarray(g_start, dtype=np.int64),
-        "g_end": np.asarray(g_end, dtype=np.int64),
-        "g_bytes": np.asarray(g_bytes, dtype=np.int64),
-        "g_stream": np.asarray(g_stream, dtype=np.int64),
-        "g_device": np.asarray(g_device, dtype=np.int64),
-        "g_corr": np.asarray(g_corr, dtype=np.int64),
-        "c_row": np.asarray(c_row, dtype=np.int64),
-        "c_op": np.asarray(c_op, dtype=np.int32),
-        "c_dtype": np.asarray(c_dtype, dtype=np.int32),
-        "c_group": np.asarray(c_group, dtype=np.int32),
-        "c_in": np.asarray(c_in, dtype=np.int64),
-        "c_out": np.asarray(c_out, dtype=np.int64),
-        "c_size": np.asarray(c_size, dtype=np.int64),
-        "o_start": np.asarray(o_start, dtype=np.int64),
-        "o_end": np.asarray(o_end, dtype=np.int64),
-        "o_name": np.asarray(o_name, dtype=np.int32),
-        "o_thread": np.asarray(o_thread, dtype=np.int32),
-        "s_id": np.asarray(s_id, dtype=np.int64),
-        "s_start": np.asarray(s_start, dtype=np.int64),
-        "s_end": np.asarray(s_end, dtype=np.int64),
-        "r_name": r_name,
-        "r_dur": r_dur,
-        "r_calls": r_calls,
-        "l_corr": l_corr,
-        "l_start": l_start,
-        "l_thread": l_thread,
-        "rc_name": np.asarray(rc_name, dtype=np.int32),
-        "rc_start": np.asarray(rc_start, dtype=np.int64),
-        "rc_end": np.asarray(rc_end, dtype=np.int64),
-        "rc_thread": np.asarray(rc_thread, dtype=np.int32),
-        "rc_corr": np.asarray(rc_corr, dtype=np.int64),
-    }
 
 
 def _parse_rank(info_bytes: bytes) -> int | None:
@@ -436,7 +87,9 @@ def _merge_chunks(chunks: list[dict[str, Any]]) -> dict[str, Any]:
     rc_thread_p: list[np.ndarray] = []
     rc_corr_p: list[np.ndarray] = []
 
-    launches: dict[int, tuple[float, int]] = {}
+    l_corr_p: list[np.ndarray] = []
+    l_start_p: list[np.ndarray] = []
+    l_thread_p: list[np.ndarray] = []
     row_base = 0
 
     for ch in chunks:
@@ -491,19 +144,23 @@ def _merge_chunks(chunks: list[dict[str, Any]]) -> dict[str, Any]:
             s_start_p.append(ch["s_start"])
             s_end_p.append(ch["s_end"])
 
-        for rn, rd, rc in zip(
-            ch["r_name"], ch["r_dur"], ch["r_calls"], strict=True
-        ):
-            gcode = int(n_remap[rn])
-            slot = rt_slot.get(gcode)
-            if slot is None:
-                slot = len(rt_name)
-                rt_slot[gcode] = slot
-                rt_name.append(gcode)
-                rt_dur.append(0)
-                rt_calls.append(0)
-            rt_dur[slot] += rd
-            rt_calls[slot] += rc
+        if len(ch["r_name"]):
+            for rn, rd, rc in zip(
+                ch["r_name"].tolist(),
+                ch["r_dur"].tolist(),
+                ch["r_calls"].tolist(),
+                strict=True,
+            ):
+                gcode = int(n_remap[rn])
+                slot = rt_slot.get(gcode)
+                if slot is None:
+                    slot = len(rt_name)
+                    rt_slot[gcode] = slot
+                    rt_name.append(gcode)
+                    rt_dur.append(0)
+                    rt_calls.append(0)
+                rt_dur[slot] += rd
+                rt_calls[slot] += rc
 
         if len(ch["rc_name"]):
             rc_name_p.append(n_remap[ch["rc_name"]])
@@ -512,30 +169,18 @@ def _merge_chunks(chunks: list[dict[str, Any]]) -> dict[str, Any]:
             rc_thread_p.append(t_remap[ch["rc_thread"]])
             rc_corr_p.append(ch["rc_corr"])
 
-        # Later launch overwrites earlier one for the same correlation id.
-        for lc, ls, lt in zip(
-            ch["l_corr"], ch["l_start"], ch["l_thread"], strict=True
-        ):
-            launches[lc] = (float(ls), int(t_remap[lt]))
+        if len(ch["l_corr"]):
+            l_corr_p.append(ch["l_corr"])
+            l_start_p.append(ch["l_start"])
+            l_thread_p.append(t_remap[ch["l_thread"]])
 
     gpu_corr = _cat(g_corr_p, np.int64)
-    n_total_gpu = len(gpu_corr)
-    gpu_launch_ns = np.full(n_total_gpu, np.nan, dtype=np.float64)
-    gpu_launch_thread = np.full(n_total_gpu, -1, dtype=np.int64)
-    if n_total_gpu and launches:
-        get_launch = launches.get
-        ns_list: list[float] = []
-        th_list: list[int] = []
-        for cid in gpu_corr.tolist():
-            hit = get_launch(cid)
-            if hit is None:
-                ns_list.append(math.nan)
-                th_list.append(-1)
-            else:
-                ns_list.append(hit[0])
-                th_list.append(hit[1])
-        gpu_launch_ns = np.asarray(ns_list, dtype=np.float64)
-        gpu_launch_thread = np.asarray(th_list, dtype=np.int64)
+    gpu_launch_ns, gpu_launch_thread = _json_events.resolve_kineto_launches(
+        _cat(l_corr_p, np.int64),
+        _cat(l_start_p, np.int64),
+        _cat(l_thread_p, np.int64),
+        gpu_corr,
+    )
 
     return {
         "names": names,
@@ -610,6 +255,7 @@ def read_kineto(
     wait_s = 0.0
     pending_futs: list[futures.Future[dict[str, Any]]] = []
     parsed_chunks: list[dict[str, Any]] = []
+    parse_chunk = _json_events.parse_kineto_chunk
 
     pool = (
         futures.ThreadPoolExecutor(max_workers=workers) if workers > 1 else None
@@ -631,10 +277,10 @@ def read_kineto(
             for chunk in emitted:
                 if pool is not None:
                     t_sub = time.perf_counter()
-                    pending_futs.append(pool.submit(_parse_chunk, chunk))
+                    pending_futs.append(pool.submit(parse_chunk, chunk))
                     wait_s += time.perf_counter() - t_sub
                 else:
-                    parsed_chunks.append(_parse_chunk(chunk))
+                    parsed_chunks.append(parse_chunk(chunk))
         splitter.finish()
         t_finish = time.perf_counter()
         if pool is not None:

@@ -58,7 +58,7 @@ case "$MODE" in
     step "Optional packages are absent" "$TMP/venv/bin/python" - <<'PY'
 import importlib.util as u
 
-for name in ("pandas", "ncu_report", "cudf_polars"):
+for name in ("pyarrow", "scipy", "pandas", "matplotlib", "ncu_report"):
     try:
         found = u.find_spec(name) is not None
     except ModuleNotFoundError:  # the parent package is absent

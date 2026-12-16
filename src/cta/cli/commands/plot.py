@@ -3,29 +3,16 @@
 from __future__ import annotations
 
 import pathlib
-from typing import Annotated, TYPE_CHECKING
+from typing import Annotated
 
 from rich import table
 import typer
 
 from cta.cli import output
 
-if TYPE_CHECKING:
-    from cta.viz import spec as viz_spec
-
 
 def _parse_options(pairs: list[str] | None) -> dict[str, str]:
-    """Parses repeated ``--opt key=value`` values into a dict.
-
-    Args:
-        pairs: The raw ``key=value`` strings; ``None`` means none were given.
-
-    Returns:
-        The values by stripped key; later pairs override earlier ones.
-
-    Raises:
-        typer.BadParameter: If a pair has no ``=`` or an empty key.
-    """
+    """Parses repeated ``--opt key=value`` values into a dict."""
     options: dict[str, str] = {}
     for pair in pairs or []:
         key, separator, value = pair.partition("=")
@@ -42,10 +29,7 @@ def _print_kinds() -> None:
     from cta.viz import registry as viz_registry
 
     kinds_table = table.Table(
-        title=(
-            "Plot kinds (cta plot --kind NAME; options via --opt key=value or "
-            "a --spec file)"
-        ),
+        title="Plot kinds (cta plot --kind NAME; options via --opt key=value)",
         show_lines=False,
     )
     for column in ("kind", "group", "needs", "options"):
@@ -74,34 +58,6 @@ def _print_kinds() -> None:
     )
 
 
-def _with_shared_options(
-    plot_spec: viz_spec.PlotSpec, shared_options: dict[str, str]
-) -> viz_spec.PlotSpec:
-    """Returns a copy of a plot spec with the shared options it accepts.
-
-    Args:
-        plot_spec: The plot spec to extend.
-        shared_options: Options given once for every plot (``--opt``,
-            ``--theme``, ...); those the spec's kind does not declare are
-            left out.
-
-    Returns:
-        A new spec whose own options override the shared ones.
-    """
-    from cta.viz import registry as viz_registry
-    from cta.viz import spec as viz_spec
-
-    declared = viz_registry.get_kind(plot_spec.kind).all_options()
-    accepted_shared_options = {
-        key: value for key, value in shared_options.items() if key in declared
-    }
-    return viz_spec.PlotSpec(
-        plot_spec.kind,
-        {**accepted_shared_options, **plot_spec.options},
-        plot_spec.name,
-    )
-
-
 def plot_command(
     traces: Annotated[
         list[str] | None,
@@ -114,10 +70,7 @@ def plot_command(
         typer.Option(
             "--manifest",
             "-m",
-            help=(
-                "Declarative YAML/TOML sweep manifest (its `plots:` block is "
-                "used when no --kind/--spec is given)."
-            ),
+            help="Declarative YAML/TOML sweep manifest.",
         ),
     ] = None,
     kind: Annotated[
@@ -129,13 +82,6 @@ def plot_command(
                 "Comma-separated plot kinds, or 'all' for every applicable "
                 "kind (see --list-kinds). Default: breakdown."
             ),
-        ),
-    ] = None,
-    spec: Annotated[
-        pathlib.Path | None,
-        typer.Option(
-            "--spec",
-            help="YAML file of plot specs (a list, or a `plots:` list).",
         ),
     ] = None,
     opt: Annotated[
@@ -160,21 +106,11 @@ def plot_command(
             help="Static figure file extension: pdf, svg, or png.",
         ),
     ] = "pdf",
-    history: Annotated[
-        str | None,
-        typer.Option(
-            "--history",
-            help=(
-                "Glob of saved report.json files for --kind history, e.g. "
-                "'reports/*/report.json'."
-            ),
-        ),
-    ] = None,
     metric: Annotated[
         str | None,
         typer.Option(
             "--metric",
-            help="Shortcut for -O metric=... (history, sweep, scaling).",
+            help="Shortcut for -O metric=... (e.g. scaling).",
         ),
     ] = None,
     theme: Annotated[
@@ -241,18 +177,14 @@ def plot_command(
     from cta.viz import context
     from cta.viz import plots
     from cta.viz import registry as viz_registry
-    from cta.viz import spec as viz_spec
 
     if list_kinds:
         _print_kinds()
         return
 
-    manifest_plots: list[dict[str, object]] = []
-    report = None
     try:
         if manifest is not None:
             groups, config = ingest_manifest.load_manifest(manifest)
-            manifest_plots = config.plots
             report = engine.run_comparison(groups, config)
         elif traces:
             if len(traces) == 1:
@@ -271,12 +203,11 @@ def plot_command(
                     max_steps=max_steps,
                     cache_dir=cache_dir,
                 )
-        elif not history:
+        else:
             raise typer.BadParameter(
-                "Provide at least one trace path/directory, --manifest, or "
-                "--history GLOB."
+                "Provide at least one trace path/directory or --manifest."
             )
-        ctx = context.DataContext(report, history=history)
+        ctx = context.DataContext(report)
 
         shortcut_options = {
             "metric": metric,
@@ -290,66 +221,52 @@ def plot_command(
             if value is not None
         }
         shared_options.update(_parse_options(opt))
-        if history:
-            shared_options.setdefault("history", history)
 
-        specs: list[viz_spec.PlotSpec] = []
-        if spec is not None:
-            specs += viz_spec.load_specs(spec)
         kinds = [
             name.strip() for name in (kind or "").split(",") if name.strip()
         ]
         is_all_requested = "all" in kinds
-        if not is_all_requested:
-            specs += [viz_spec.PlotSpec(name) for name in kinds]
-        if not specs and not is_all_requested:
-            default_kind = "breakdown" if not history else "history"
-            specs = [
-                viz_spec.PlotSpec.from_dict(plot) for plot in manifest_plots
-            ] or [viz_spec.PlotSpec(default_kind)]
-
-        unused_options = [
-            key
-            for key in shared_options
-            if specs
-            and not any(
-                key in viz_registry.get_kind(plot_spec.kind).all_options()
-                for plot_spec in specs
-            )
-        ]
-        if unused_options:
-            raise ValueError(
-                f"option(s) {unused_options} are not accepted by any selected "
-                "plot kind (see --list-kinds)"
-            )
-        specs = [
-            _with_shared_options(plot_spec, shared_options)
-            for plot_spec in specs
-        ]
-
-        is_explicit = bool(specs)
-        if specs:
-            specs_to_draw = specs
-        elif is_all_requested:
-            specs_to_draw = [
-                _with_shared_options(plot_spec, shared_options)
-                for plot_spec in plots.default_specs(ctx)
-            ]
+        if is_all_requested:
+            target_kinds = [info.name for info in viz_registry.kind_catalog()]
+            is_explicit = False
         else:
-            specs_to_draw = []
+            target_kinds = kinds or ["breakdown"]
+            is_explicit = True
+            unused_options = [
+                key
+                for key in shared_options
+                if not any(
+                    key in viz_registry.get_kind(name).all_options()
+                    for name in target_kinds
+                )
+            ]
+            if unused_options:
+                raise ValueError(
+                    f"option(s) {unused_options} are not accepted by any "
+                    "selected plot kind (see --list-kinds)"
+                )
+
         extension = fmt.lstrip(".").lower()
         drawn_count = 0
-        for plot_spec in specs_to_draw:
-            figure_path = out_dir / f"{plot_spec.stem}.{extension}"
+        for kind_name in target_kinds:
+            plot_kind = viz_registry.get_kind(kind_name)
+            declared = plot_kind.all_options()
+            kind_opts = {
+                key: value
+                for key, value in shared_options.items()
+                if key in declared
+            }
+            figure_path = out_dir / f"{kind_name}.{extension}"
             try:
-                plots.render_spec(
-                    ctx, plot_spec, figure_path, style=style, dpi=dpi
+                chart, resolved = plots.build_chart(ctx, kind_name, kind_opts)
+                plots.render_chart(
+                    chart, resolved, figure_path, style=style, dpi=dpi
                 )
             except viz_registry.NotApplicableError as exc:
                 if is_explicit:
                     raise
                 output.console.print(
-                    f"[dim]  skipped {plot_spec.stem}: {exc}[/dim]"
+                    f"[dim]  skipped {plot_kind.name}: {exc}[/dim]"
                 )
                 continue
             drawn_count += 1

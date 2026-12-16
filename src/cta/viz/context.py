@@ -50,25 +50,16 @@ class DataContext:
     Raw tables are loaded on first use and then kept.
 
     Attributes:
-        report: The report being plotted; None for plots that need no report
-            (such as ``history``).
-        history: Glob of saved ``report.json`` files for the ``history`` plot.
+        report: The report being plotted.
     """
 
-    def __init__(
-        self,
-        report: models.Report | None = None,
-        *,
-        history: str | None = None,
-    ) -> None:
+    def __init__(self, report: models.Report | None = None) -> None:
         """Initialises the context.
 
         Args:
             report: The report to plot, if any.
-            history: Glob of saved ``report.json`` files, if any.
         """
         self.report = report
-        self.history = history
         self._raw_tables: dict[str, pl.DataFrame] = {}
         self._is_built = False
 

@@ -1,8 +1,4 @@
-"""Timeline plot kinds.
-
-Covers the GPU Gantt chart, the compute vs communication busy fraction over
-time, and per-stream utilisation.
-"""
+"""Timeline plot kinds: GPU Gantt chart and compute/comm busy fraction."""
 
 from __future__ import annotations
 
@@ -18,17 +14,7 @@ from cta.viz.kinds import chart_helpers
 
 
 def _lane_expr(kernels: pl.DataFrame) -> pl.Expr:
-    """Returns the expression naming each kernel's rank/device/stream lane.
-
-    When the frame holds several trials, lanes get a trial prefix so trials
-    never share a lane (their clocks are unrelated).
-
-    Args:
-        kernels: The kernels the expression will be applied to.
-
-    Returns:
-        An expression aliased to ``lane``.
-    """
+    """Returns the expression naming each kernel's rank/device/stream lane."""
     base = pl.format(
         "r{}/gpu{}/s{}", pl.col("rank"), pl.col("device"), pl.col("stream")
     )
@@ -61,24 +47,10 @@ def _lane_expr(kernels: pl.DataFrame) -> pl.Expr:
     },
 )
 def timeline(ctx: context.DataContext, options: dict[str, Any]) -> ir.Chart:
-    """Plots kernels as bars on rank/device/stream lanes.
-
-    Times are relative to each rank's first step. Without a `steps` option
-    and with five or more steps, only steps 1-3 are drawn.
-
-    Args:
-        ctx: Data access for the report being plotted.
-        options: Resolved options of this kind.
-
-    Returns:
-        A one-column chart with one panel per group; its notes say when the
-        steps or kernels were capped.
-    """
+    """Plots kernels as bars on rank/device/stream lanes."""
     kernels = ctx.frame("kernels", options)
     notes = []
     if not options.get("steps"):
-        # Step 0 is usually a cold start that dwarfs the rest: show three
-        # steady steps instead.
         last_step = cast(int | None, kernels["idx"].drop_nulls().max())
         n_steps = int(last_step or 0) + 1
         if n_steps >= 5:
@@ -145,14 +117,7 @@ def timeline(ctx: context.DataContext, options: dict[str, Any]) -> ir.Chart:
                         "nolegend": panel_index > 0,
                         "width": 5,
                     },
-                    meta={
-                        "label": label,
-                        **(
-                            {"family": value}
-                            if color_column == "op_family"
-                            else {}
-                        ),
-                    },
+                    meta={"label": label},
                 )
             )
         panels.append(
@@ -180,18 +145,7 @@ def timeline(ctx: context.DataContext, options: dict[str, Any]) -> ir.Chart:
 def overlap_timeline(
     ctx: context.DataContext, options: dict[str, Any]
 ) -> ir.Chart:
-    """Plots how busy compute and comm/memcpy kernels keep the GPUs over time.
-
-    Each time bin shows the kernels' busy time divided by the bin width
-    times the group's device count, capped at 1.
-
-    Args:
-        ctx: Data access for the report being plotted.
-        options: Resolved options of this kind.
-
-    Returns:
-        A one-column chart with one panel per group.
-    """
+    """Plots compute and comm/memcpy GPU busy fraction over time."""
     kernels = ctx.frame("kernels", options)
     panels = []
     for label in chart_helpers.unique_in_order(kernels, "label"):
@@ -248,19 +202,7 @@ def overlap_timeline(
 def _busy_ms_per_bin(
     start_ms: np.ndarray, end_ms: np.ndarray, bin_edges: np.ndarray
 ) -> np.ndarray:
-    """Sums the kernel time (ms) that falls into each time bin.
-
-    A kernel that spans several bins is split between them.
-
-    Args:
-        start_ms: Kernel start times.
-        end_ms: Kernel end times.
-        bin_edges: Increasing bin edges; times outside are clipped to the
-            first or last bin.
-
-    Returns:
-        The busy time per bin.
-    """
+    """Sums the kernel time (ms) that falls into each time bin."""
     n_bins = len(bin_edges) - 1
     busy_ms = np.zeros(n_bins)
     if len(start_ms) == 0:
@@ -279,75 +221,3 @@ def _busy_ms_per_bin(
             overlap_end = min(end_ms[i], bin_edges[bin_index + 1])
             busy_ms[bin_index] += max(0.0, overlap_end - overlap_start)
     return busy_ms
-
-
-@registry.register_plot(
-    "stream_util",
-    group="timeline",
-    title="Per-stream GPU busy time",
-    needs="kernels table",
-    options={"top_k": registry.Opt("int", 16, "Busiest lanes shown.")},
-)
-def stream_util(ctx: context.DataContext, options: dict[str, Any]) -> ir.Chart:
-    """Plots the busy time of each rank/device/stream lane.
-
-    Busy time is a share of the profiled step window of the lane's rank;
-    only the top K lanes (by their highest share) are shown.
-
-    Args:
-        ctx: Data access for the report being plotted.
-        options: Resolved options of this kind.
-
-    Returns:
-        A one-panel chart with one bar series per group.
-    """
-    kernels = ctx.frame("kernels", options)
-    steps = ctx.frame("steps", {**options, "where": None})
-    window_per_rank = steps.group_by("label", "trial", "rank").agg(
-        (pl.col("end_ms").max() - pl.col("t_ms").min()).alias("window_ms")
-    )
-    busy_per_lane = (
-        kernels.with_columns(_lane_expr(kernels))
-        .group_by("label", "trial", "rank", "lane")
-        .agg(pl.col("duration_ms").sum().alias("busy_ms"))
-        .join(window_per_rank, on=["label", "trial", "rank"])
-        .with_columns(
-            (100 * pl.col("busy_ms") / pl.col("window_ms"))
-            .clip(0, 100)
-            .alias("busy_pct")
-        )
-    )
-    top_lanes = (
-        busy_per_lane.group_by("lane")
-        .agg(pl.col("busy_pct").max())
-        .sort("busy_pct", descending=True)
-        .head(int(options["top_k"]))["lane"]
-        .to_list()
-    )
-    traces = []
-    labels = chart_helpers.unique_in_order(kernels, "label")
-    for i, label in enumerate(labels):
-        lane_means = (
-            busy_per_lane.filter(
-                (pl.col("label") == label) & pl.col("lane").is_in(top_lanes)
-            )
-            .group_by("lane")
-            .agg(pl.col("busy_pct").mean())
-            .sort("lane")
-        )
-        traces.append(
-            ir.Trace(
-                "barh",
-                x=lane_means["busy_pct"].to_list(),
-                y=lane_means["lane"].to_list(),
-                name=label,
-                style={"ci": i},
-                meta={"label": label},
-            )
-        )
-    return chart_helpers.single(
-        "Per-stream busy time",
-        ir.Panel(
-            traces=traces, xlabel="busy time / step window (%)", invert_y=True
-        ),
-    )

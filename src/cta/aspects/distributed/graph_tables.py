@@ -6,6 +6,8 @@ import pathlib
 
 import polars as pl
 
+from cta.ingest import cache
+
 # Formats that provide an execution graph (nodes, edges and traffic tables),
 # in the order ``read_graph_tables`` prefers them.
 FORMATS = ("chakra", "chakra_host", "goal")
@@ -30,8 +32,8 @@ def read_graph_tables(
     for trace_format in FORMATS:
         if f"{trace_format}.nodes" in table_paths:
             return (
-                pl.read_parquet(table_paths[f"{trace_format}.nodes"]),
-                pl.read_parquet(table_paths[f"{trace_format}.edges"]),
-                pl.read_parquet(table_paths[f"{trace_format}.traffic"]),
+                cache.read_table(table_paths[f"{trace_format}.nodes"]),
+                cache.read_table(table_paths[f"{trace_format}.edges"]),
+                cache.read_table(table_paths[f"{trace_format}.traffic"]),
             )
     raise KeyError("No distributed graph tables found in trial bundle")

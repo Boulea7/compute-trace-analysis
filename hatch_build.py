@@ -24,9 +24,11 @@ from hatchling.builders.hooks.plugin.interface import BuildHookInterface
 
 EXTENSION_MODULES: tuple[str, ...] = (
     "_analysis",
+    "_arrow",
     "_chakra",
     "_goal",
     "_jax_proto",
+    "_json_events",
     "_json_split",
 )
 

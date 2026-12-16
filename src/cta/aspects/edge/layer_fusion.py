@@ -9,6 +9,7 @@ import polars as pl
 from cta import models
 from cta import plugins
 from cta.analysis import stats
+from cta.ingest import cache
 
 # Engine-layer precisions counted as low precision.
 _LOW_PRECISIONS = ["INT8", "FP8", "FP16", "BF16"]
@@ -71,12 +72,12 @@ class LayerFusionAspect(plugins.Aspect):
                 has_profile = "trtexec_profile.trt_profile" in table_paths
                 has_engine = "trtexec_engine.trt_engine" in table_paths
                 profile_layers = (
-                    pl.read_parquet(table_paths["trtexec_profile.trt_profile"])
+                    cache.read_table(table_paths["trtexec_profile.trt_profile"])
                     if has_profile
                     else pl.DataFrame()
                 )
                 engine_layers = (
-                    pl.read_parquet(table_paths["trtexec_engine.trt_engine"])
+                    cache.read_table(table_paths["trtexec_engine.trt_engine"])
                     if has_engine
                     else pl.DataFrame()
                 )

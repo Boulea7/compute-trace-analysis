@@ -1,25 +1,24 @@
 """High-performance JAX/XProf reader for Chrome JSON, XPlane, and Perfetto.
 
 Supports ``.trace.json[.gz]``, ``perfetto_trace.json.gz``, ``.xplane.pb[.gz]``,
-and ``.pftrace[.gz]`` / ``.perfetto-trace[.gz]`` using our Cython streaming
-JSON and protobuf wire decoders plus Rust-backed ``orjson`` and thread pools.
+and ``.pftrace[.gz]`` / ``.perfetto-trace[.gz]`` using pure-C ``nogil`` Cython
+JSON and protobuf decoders across worker threads with vectorized NumPy merging.
 """
 
 from __future__ import annotations
 
 from concurrent import futures
 import dataclasses
-import json
-import math
+import functools
 import os
 import re
 import time
 from typing import Any
 
 import numpy as np
-import orjson
 
 from cta._fast import _jax_proto
+from cta._fast import _json_events
 from cta._fast import _json_split
 from cta._fast import _stream
 
@@ -56,17 +55,10 @@ _INTERESTING_ARGS = frozenset(
 )
 
 
-def _loads_json(data: bytes) -> Any:
-    """Parses JSON bytes using ``orjson``, falling back for >64-bit ints."""
-    try:
-        return orjson.loads(data)
-    except orjson.JSONDecodeError as exc:
-        if "Integer exceeds 64 bits" in str(exc):
-            try:
-                return json.loads(data)
-            except ValueError as py_exc:
-                raise ValueError(f"invalid JSON: {py_exc}") from py_exc
-        raise ValueError(f"invalid JSON: {exc}") from exc
+def _cat(parts: list[np.ndarray], dtype: Any) -> np.ndarray:
+    if not parts:
+        return np.empty(0, dtype=dtype)
+    return parts[0] if len(parts) == 1 else np.concatenate(parts)
 
 
 def _parse_nonneg_digits(text: str) -> int | None:
@@ -103,15 +95,26 @@ def _select_device_line_prefix(line_names: list[str]) -> str:
     return "XLA Ops" if has_xla_ops else ""
 
 
+@functools.lru_cache(maxsize=8192)
+def _is_comm_str(text: str) -> bool:
+    return bool(text and _COMM_RE.search(text))
+
+
+@functools.lru_cache(maxsize=8192)
+def _is_copy_str(text: str) -> bool:
+    return bool(text and _COPY_RE.search(text))
+
+
+@functools.lru_cache(maxsize=8192)
 def _classify_op(name: str, hlo_op_raw: str) -> int:
-    hlo_op = hlo_op_raw or name
-    if _COMM_RE.search(name) or _COMM_RE.search(hlo_op):
+    if _is_comm_str(name) or (hlo_op_raw and _is_comm_str(hlo_op_raw)):
         return 1
-    if _COPY_RE.search(name):
+    if _is_copy_str(name):
         return 2
     return 0
 
 
+@functools.lru_cache(maxsize=8192)
 def _parse_transfer_bytes(details: str) -> int:
     if not details:
         return 0
@@ -122,6 +125,7 @@ def _parse_transfer_bytes(details: str) -> int:
     return 0 if val is None else val
 
 
+@functools.lru_cache(maxsize=8192)
 def _compute_scope(arg_name: str, tf_op: str, module: str) -> tuple[str, str]:
     for text in (arg_name, tf_op):
         if "/" in text or text.startswith("jit("):
@@ -138,14 +142,153 @@ def _compute_scope(arg_name: str, tf_op: str, module: str) -> tuple[str, str]:
     return "", ""
 
 
+def _tag_as_int(tag: tuple[int, int | str]) -> int:
+    kind, val = tag
+    if kind == 1:
+        return int(val)
+    if kind == 2:
+        parsed = _parse_signed_digits(str(val))
+        return 0 if parsed is None else parsed
+    return 0
+
+
+def _build_derived_op_columns(
+    strings: list[str],
+    name_map: dict[str, int],
+    names: list[str],
+    op_name: np.ndarray,
+    op_arg_name: np.ndarray,
+    op_tf_op: np.ndarray,
+    op_hlo_op: np.ndarray,
+    op_mod: np.ndarray,
+    op_det: np.ndarray,
+) -> tuple[
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+]:
+    """Derives interned op columns, category and bytes via per-unique tables.
+
+    Preserves deterministic first-seen string interning order matching
+    ``_JaxEventBuilder.add_op`` (name, scope, scope_path, hlo_op, module).
+    """
+    n = len(op_name)
+    if n == 0:
+        empty_i32 = np.empty(0, dtype=np.int32)
+        return (
+            empty_i32,
+            empty_i32,
+            empty_i32,
+            empty_i32,
+            empty_i32,
+            np.empty(0, dtype=np.int8),
+            np.empty(0, dtype=np.int64),
+        )
+
+    # Precompute per-unique-string flags & transfer bytes once (O(K), not O(N)).
+    k = len(strings)
+    comm_lut = np.fromiter(
+        (_is_comm_str(s) for s in strings), dtype=np.uint8, count=k
+    )
+    copy_lut = np.fromiter(
+        (_is_copy_str(s) for s in strings), dtype=np.uint8, count=k
+    )
+    bytes_lut = np.fromiter(
+        (_parse_transfer_bytes(s) for s in strings), dtype=np.int64, count=k
+    )
+
+    is_comm = (comm_lut[op_name] | comm_lut[op_hlo_op]).astype(bool)
+    is_copy = copy_lut[op_name].astype(bool)
+    op_category = np.where(is_comm, 1, np.where(is_copy, 2, 0)).astype(np.int8)
+    op_bytes = bytes_lut[op_det]
+
+    # Map unique (arg_name, tf_op, mod) triples to (scope_str, scope_path_str).
+    scope_cache: dict[tuple[int, int, int], tuple[str, str]] = {}
+
+    def intern(text: str) -> int:
+        code = name_map.get(text)
+        if code is None:
+            code = len(names)
+            name_map[text] = code
+            names.append(text)
+        return code
+
+    # Fast path when all strings are already mapped identically in one chunk:
+    # intern in exact event order (name, scope, scope_path, hlo_op, module)
+    # so `names` table order is 100% deterministic across chunk boundaries.
+    out_name = np.empty(n, dtype=np.int32)
+    out_scope = np.empty(n, dtype=np.int32)
+    out_spath = np.empty(n, dtype=np.int32)
+    out_hlo = np.empty(n, dtype=np.int32)
+    out_mod = np.empty(n, dtype=np.int32)
+
+    s_remap: dict[int, int] = {}
+    scope_codes: dict[tuple[int, int, int], tuple[int, int]] = {}
+
+    def map_s(idx: int) -> int:
+        c = s_remap.get(idx)
+        if c is None:
+            c = intern(strings[idx])
+            s_remap[idx] = c
+        return c
+
+    nm_l = op_name.tolist()
+    an_l = op_arg_name.tolist()
+    tf_l = op_tf_op.tolist()
+    ho_l = op_hlo_op.tolist()
+    md_l = op_mod.tolist()
+
+    out_name_l = [0] * n
+    out_scope_l = [0] * n
+    out_spath_l = [0] * n
+    out_hlo_l = [0] * n
+    out_mod_l = [0] * n
+
+    for i in range(n):
+        out_name_l[i] = map_s(nm_l[i])
+        skey = (an_l[i], tf_l[i], md_l[i])
+        sc = scope_codes.get(skey)
+        if sc is None:
+            s_pair = scope_cache.get(skey)
+            if s_pair is None:
+                s_pair = _compute_scope(
+                    strings[skey[0]], strings[skey[1]], strings[skey[2]]
+                )
+                scope_cache[skey] = s_pair
+            sc = (intern(s_pair[0]), intern(s_pair[1]))
+            scope_codes[skey] = sc
+        out_scope_l[i] = sc[0]
+        out_spath_l[i] = sc[1]
+        out_hlo_l[i] = map_s(ho_l[i])
+        out_mod_l[i] = map_s(md_l[i])
+
+    out_name[:] = out_name_l
+    out_scope[:] = out_scope_l
+    out_spath[:] = out_spath_l
+    out_hlo[:] = out_hlo_l
+    out_mod[:] = out_mod_l
+    return (
+        out_name,
+        out_scope,
+        out_spath,
+        out_hlo,
+        out_mod,
+        op_category,
+        op_bytes,
+    )
+
+
 class _JaxEventBuilder:
-    """Unified column builder shared by JSON, XPlane, and Perfetto readers."""
+    """Column builder used by Perfetto reader."""
 
     __slots__ = (
         "fmt",
         "name_map",
         "names",
-        "launches",
         "op_name",
         "op_scope",
         "op_scope_path",
@@ -175,7 +318,6 @@ class _JaxEventBuilder:
         self.fmt = fmt
         self.name_map: dict[str, int] = {}
         self.names: list[str] = []
-        self.launches: dict[int, float] = {}
         self.op_name: list[int] = []
         self.op_scope: list[int] = []
         self.op_scope_path: list[int] = []
@@ -226,8 +368,6 @@ class _JaxEventBuilder:
         thread_id: int,
         correlation_id: int,
     ) -> None:
-        if correlation_id not in self.launches:
-            self.launches[correlation_id] = float(start_ns)
         self.rcall_name.append(self._intern(name))
         self.rcall_start.append(start_ns)
         self.rcall_end.append(end_ns)
@@ -263,13 +403,11 @@ class _JaxEventBuilder:
         self.op_correlation.append(correlation_id)
 
     def finish(self, timing: dict[str, float]) -> dict[str, Any]:
-        get_launch = self.launches.get
-        op_launch_ns = np.asarray(
-            [
-                get_launch(cid, math.nan) if cid >= 0 else math.nan
-                for cid in self.op_correlation
-            ],
-            dtype=np.float64,
+        rc_corr = np.asarray(self.rcall_correlation, dtype=np.int64)
+        rc_start = np.asarray(self.rcall_start, dtype=np.int64)
+        op_corr = np.asarray(self.op_correlation, dtype=np.int64)
+        op_launch_ns = _json_events.resolve_launches_first(
+            rc_corr, rc_start, op_corr
         )
         return {
             "format": self.fmt,
@@ -285,7 +423,7 @@ class _JaxEventBuilder:
             "op_bytes": np.asarray(self.op_bytes, dtype=np.int64),
             "op_stream": np.asarray(self.op_stream, dtype=np.int64),
             "op_device": np.asarray(self.op_device, dtype=np.int64),
-            "op_correlation": np.asarray(self.op_correlation, dtype=np.int64),
+            "op_correlation": op_corr,
             "op_launch_ns": op_launch_ns,
             "step_id": np.asarray(self.step_id, dtype=np.int64),
             "step_start": np.asarray(self.step_start, dtype=np.int64),
@@ -294,12 +432,10 @@ class _JaxEventBuilder:
             "exec_start": np.asarray(self.exec_start, dtype=np.int64),
             "exec_end": np.asarray(self.exec_end, dtype=np.int64),
             "rcall_name": np.asarray(self.rcall_name, dtype=np.int32),
-            "rcall_start": np.asarray(self.rcall_start, dtype=np.int64),
+            "rcall_start": rc_start,
             "rcall_end": np.asarray(self.rcall_end, dtype=np.int64),
             "rcall_thread": np.asarray(self.rcall_thread, dtype=np.int64),
-            "rcall_correlation": np.asarray(
-                self.rcall_correlation, dtype=np.int64
-            ),
+            "rcall_correlation": rc_corr,
             "timing": timing,
         }
 
@@ -355,222 +491,7 @@ def _resolve_format(path: str, requested: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# 1. Chrome-trace JSON reader.
-
-
-def _read_time(val: Any) -> float:
-    if isinstance(val, bool):
-        raise ValueError("ts and dur must be numbers")
-    if isinstance(val, (int, float)):
-        us = float(val)
-    elif isinstance(val, str):
-        if not val:
-            raise ValueError("ts and dur must be numbers")
-        try:
-            us = float(val)
-        except ValueError as exc:
-            raise ValueError("ts and dur must be numbers") from exc
-    else:
-        raise ValueError("ts and dur must be numbers")
-    if not (math.isfinite(us) and abs(us) < 4.0e15):
-        raise ValueError("ts and dur must be finite and below 4e15 us")
-    return us
-
-
-def _scalar_text(val: Any) -> str:
-    if val is None:
-        return ""
-    if isinstance(val, str):
-        return val
-    if isinstance(val, bool):
-        return "True" if val else ""
-    if isinstance(val, int):
-        return "" if val == 0 else str(val)
-    if isinstance(val, float):
-        return "" if val == 0.0 else f"{val:.17g}"
-    return ""
-
-
-def _read_nonneg_arg(val: Any) -> int | None:
-    if isinstance(val, bool):
-        return None
-    if isinstance(val, int):
-        return val if 0 <= val <= _I64_MAX else None
-    if isinstance(val, str):
-        return _parse_nonneg_digits(val)
-    return None
-
-
-def _read_signed_arg(val: Any) -> int | None:
-    if isinstance(val, bool):
-        return None
-    if isinstance(val, int):
-        return val if _I64_MIN <= val <= _I64_MAX else None
-    if isinstance(val, str):
-        return _parse_signed_digits(val)
-    return None
-
-
-def _normalize_tag(val: Any) -> tuple[int, int | str]:
-    if val is None or isinstance(val, bool):
-        return 0, 0
-    if isinstance(val, int):
-        return 1, val
-    if isinstance(val, float):
-        if math.isfinite(val) and val == math.floor(val) and abs(val) < 9.2e18:
-            return 1, int(val)
-        return 2, f"{val:.17g}"
-    if isinstance(val, str):
-        return 2, val
-    return 0, 0
-
-
-def _tag_as_int(tag: tuple[int, int | str]) -> int:
-    kind, val = tag
-    if kind == 1:
-        return int(val)
-    if kind == 2:
-        parsed = _parse_signed_digits(str(val))
-        return 0 if parsed is None else parsed
-    return 0
-
-
-def _parse_json_chunk(
-    chunk_bytes: bytes,
-) -> tuple[list[tuple[bool, Any, Any, str]], list[tuple[Any, ...]]]:
-    events = _loads_json(chunk_bytes)
-    if not isinstance(events, list):
-        raise ValueError("invalid JSON: expected array of trace events")
-    metas: list[tuple[bool, Any, Any, str]] = []
-    parsed: list[tuple[Any, ...]] = []
-
-    for ev in events:
-        if not isinstance(ev, dict):
-            continue
-        ts_val = _read_time(ev["ts"]) if "ts" in ev else 0.0
-        dur_val = _read_time(ev["dur"]) if "dur" in ev else 0.0
-        ph = ev.get("ph")
-        if ph == "M":
-            name = ev.get("name")
-            if name == "process_name":
-                args = ev.get("args")
-                aname = (
-                    _scalar_text(args.get("name"))
-                    if isinstance(args, dict)
-                    else ""
-                )
-                metas.append(
-                    (False, _normalize_tag(ev.get("pid")), None, aname)
-                )
-            elif name == "thread_name":
-                args = ev.get("args")
-                aname = (
-                    _scalar_text(args.get("name"))
-                    if isinstance(args, dict)
-                    else ""
-                )
-                metas.append(
-                    (
-                        True,
-                        _normalize_tag(ev.get("pid")),
-                        _normalize_tag(ev.get("tid")),
-                        aname,
-                    )
-                )
-            continue
-        if ph != "X":
-            continue
-        dur_ns = round(dur_val * 1000.0)
-        if dur_ns <= 0:
-            continue
-        start_ns = round(ts_val * 1000.0)
-        end_ns = start_ns + dur_ns
-        raw_name = ev.get("name")
-        ename = (
-            raw_name if isinstance(raw_name, str) else _scalar_text(raw_name)
-        )
-        pid_tag = _normalize_tag(ev.get("pid"))
-        tid_tag = _normalize_tag(ev.get("tid"))
-
-        args = ev.get("args")
-        extra: tuple[Any, ...] | None = None
-        if isinstance(args, dict) and args:
-            has_step_num = False
-            step_num = 0
-            has_hlo_op = False
-            corr_id = -1
-            dev_ord = 0
-            arg_name = ""
-            tf_op = ""
-            hlo_op = ""
-            hlo_module = ""
-            module = ""
-            memcpy_det = ""
-            memset_det = ""
-            interesting = False
-
-            if "name" in args:
-                arg_name = _scalar_text(args["name"])
-                if arg_name:
-                    interesting = True
-            if "correlation_id" in args:
-                cid = _read_nonneg_arg(args["correlation_id"])
-                if cid is not None:
-                    corr_id = cid
-                    interesting = True
-            if "step_num" in args:
-                sn = _read_signed_arg(args["step_num"])
-                if sn is not None:
-                    has_step_num = True
-                    step_num = sn
-                    interesting = True
-            if "hlo_op" in args:
-                has_hlo_op = True
-                hlo_op = _scalar_text(args["hlo_op"])
-                interesting = True
-            if "hlo_module" in args:
-                hlo_module = _scalar_text(args["hlo_module"])
-                if hlo_module:
-                    interesting = True
-            if "module" in args:
-                module = _scalar_text(args["module"])
-                if module:
-                    interesting = True
-            if "tf_op" in args:
-                tf_op = _scalar_text(args["tf_op"])
-                if tf_op:
-                    interesting = True
-            if "memcpy_details" in args:
-                memcpy_det = _scalar_text(args["memcpy_details"])
-                if memcpy_det:
-                    interesting = True
-            if "Memset_details" in args:
-                memset_det = _scalar_text(args["Memset_details"])
-                if memset_det:
-                    interesting = True
-            if "device_ordinal" in args:
-                ord_val = _read_nonneg_arg(args["device_ordinal"])
-                if ord_val is not None:
-                    dev_ord = ord_val
-                    interesting = True
-
-            if interesting:
-                extra = (
-                    has_step_num,
-                    step_num,
-                    has_hlo_op,
-                    corr_id,
-                    dev_ord,
-                    arg_name,
-                    tf_op,
-                    hlo_op,
-                    hlo_module,
-                    module,
-                    memcpy_det,
-                    memset_det,
-                )
-        parsed.append((ename, pid_tag, tid_tag, start_ns, end_ns, extra))
-    return metas, parsed
+# 1. Chrome-trace JSON reader (nogil Cython chunk parser).
 
 
 def _read_jax_json(
@@ -582,10 +503,9 @@ def _read_jax_json(
     read_s = 0.0
     split_s = 0.0
     wait_s = 0.0
-    pending: list[futures.Future[Any]] = []
-    chunks: list[
-        tuple[list[tuple[bool, Any, Any, str]], list[tuple[Any, ...]]]
-    ] = []
+    pending: list[futures.Future[dict[str, Any]]] = []
+    chunks: list[dict[str, Any]] = []
+    parse_chunk = _json_events.parse_jax_json_chunk
 
     pool = (
         futures.ThreadPoolExecutor(max_workers=threads) if threads > 1 else None
@@ -607,10 +527,10 @@ def _read_jax_json(
             for chunk in emitted:
                 if pool is not None:
                     t_sub = time.perf_counter()
-                    pending.append(pool.submit(_parse_json_chunk, chunk))
+                    pending.append(pool.submit(parse_chunk, chunk))
                     wait_s += time.perf_counter() - t_sub
                 else:
-                    chunks.append(_parse_json_chunk(chunk))
+                    chunks.append(parse_chunk(chunk))
         splitter.finish()
         t_finish = time.perf_counter()
         if pool is not None:
@@ -623,9 +543,20 @@ def _read_jax_json(
     process_names: dict[Any, str] = {}
     thread_names: dict[tuple[Any, Any], str] = {}
     pid_threads: dict[Any, list[tuple[Any, Any]]] = {}
-    for metas, _ in chunks:
-        for is_thread, pid_tag, tid_tag, mname in metas:
-            if not is_thread:
+    for ch in chunks:
+        if not len(ch["m_is_thread"]):
+            continue
+        c_strs: list[str] = ch["strings"]
+        c_ths = ch["threads"]
+        for is_th, th_i, nm_i in zip(
+            ch["m_is_thread"].tolist(),
+            ch["m_thread"].tolist(),
+            ch["m_name"].tolist(),
+            strict=True,
+        ):
+            pid_tag, tid_tag = c_ths[th_i]
+            mname = c_strs[nm_i]
+            if not is_th:
                 process_names[pid_tag] = mname
             else:
                 pt = (pid_tag, tid_tag)
@@ -642,288 +573,294 @@ def _read_jax_json(
             lnames = [thread_names[pt] for pt in pid_threads.get(pid_tag, ())]
             line_prefix_by_pid[pid_tag] = _select_device_line_prefix(lnames)
 
-    # Pass 2: emit events in exact trace order.
-    builder = _JaxEventBuilder("json")
+    # Pass 2: vectorized per-chunk dispatch into flat output arrays.
+    name_map: dict[str, int] = {}
+    names: list[str] = []
     host_thread_ids: dict[tuple[Any, Any], int] = {}
-    # Cache per (pid_tag, tid_tag) -> (is_device, line_allowed, dev_ord, stream)
-    thread_cache: dict[tuple[Any, Any], tuple[bool, bool, int, int]] = {}
 
-    for _, events in chunks:
-        for ename, pid_tag, tid_tag, start_ns, end_ns, extra in events:
-            pt = (pid_tag, tid_tag)
-            resolved = thread_cache.get(pt)
-            if resolved is None:
-                stream = _tag_as_int(tid_tag) % _STREAM_MOD
-                dev_ord = devices_by_pid.get(pid_tag)
-                if dev_ord is not None:
-                    prefix = line_prefix_by_pid[pid_tag]
-                    allowed = (
-                        True
-                        if not prefix
-                        else thread_names.get(pt, "").startswith(prefix)
-                    )
-                    resolved = (True, allowed, dev_ord, stream)
-                else:
-                    resolved = (False, True, 0, stream)
-                thread_cache[pt] = resolved
-            is_device, line_allowed, dev_ord, stream = resolved
+    def intern(text: str) -> int:
+        code = name_map.get(text)
+        if code is None:
+            code = len(names)
+            name_map[text] = code
+            names.append(text)
+        return code
 
-            if not is_device and extra is None:
-                continue
-            if extra is not None:
-                (
-                    has_step_num,
-                    step_num,
-                    has_hlo_op,
-                    corr_id,
-                    ev_dev_ord,
-                    arg_name,
-                    tf_op,
-                    hlo_op,
-                    hlo_module,
-                    module,
-                    memcpy_det,
-                    memset_det,
-                ) = extra
+    op_name_p: list[np.ndarray] = []
+    op_scope_p: list[np.ndarray] = []
+    op_spath_p: list[np.ndarray] = []
+    op_hlo_p: list[np.ndarray] = []
+    op_mod_p: list[np.ndarray] = []
+    op_cat_p: list[np.ndarray] = []
+    op_start_p: list[np.ndarray] = []
+    op_end_p: list[np.ndarray] = []
+    op_bytes_p: list[np.ndarray] = []
+    op_stream_p: list[np.ndarray] = []
+    op_dev_p: list[np.ndarray] = []
+    op_corr_p: list[np.ndarray] = []
+
+    step_id_p: list[np.ndarray] = []
+    step_start_p: list[np.ndarray] = []
+    step_end_p: list[np.ndarray] = []
+
+    exec_mod_p: list[np.ndarray] = []
+    exec_start_p: list[np.ndarray] = []
+    exec_end_p: list[np.ndarray] = []
+
+    rc_name_p: list[np.ndarray] = []
+    rc_start_p: list[np.ndarray] = []
+    rc_end_p: list[np.ndarray] = []
+    rc_thread_p: list[np.ndarray] = []
+    rc_corr_p: list[np.ndarray] = []
+
+    for ch in chunks:
+        n_ev = len(ch["e_name"])
+        if n_ev == 0:
+            continue
+        c_strs = ch["strings"]
+        c_ths = ch["threads"]
+        n_th = len(c_ths)
+
+        th_is_dev = np.zeros(n_th, dtype=np.bool_)
+        th_allowed = np.ones(n_th, dtype=np.bool_)
+        th_dev_ord = np.zeros(n_th, dtype=np.int64)
+        th_stream = np.zeros(n_th, dtype=np.int64)
+        for ti, (pid_tag, tid_tag) in enumerate(c_ths):
+            th_stream[ti] = _tag_as_int(tid_tag) % _STREAM_MOD
+            dev_ord = devices_by_pid.get(pid_tag)
+            if dev_ord is not None:
+                th_is_dev[ti] = True
+                th_dev_ord[ti] = dev_ord
+                prefix = line_prefix_by_pid[pid_tag]
+                if prefix and not thread_names.get(
+                    (pid_tag, tid_tag), ""
+                ).startswith(prefix):
+                    th_allowed[ti] = False
+
+        e_th = ch["e_thread"]
+        e_flags = ch["e_flags"]
+        e_name = ch["e_name"]
+        e_start = ch["e_start"]
+        e_end = ch["e_end"]
+        e_step_num = ch["e_step_num"]
+        e_corr = ch["e_corr_id"]
+        e_dev_ord = ch["e_dev_ord"]
+        e_arg = ch["e_arg_name"]
+        e_tf = ch["e_tf_op"]
+        e_hlo = ch["e_hlo_op"]
+        e_mod = ch["e_module"]
+        e_det = ch["e_details"]
+
+        is_dev = th_is_dev[e_th]
+        allowed = th_allowed[e_th]
+        has_step = (e_flags & 1) != 0
+        has_hlo = (e_flags & 2) != 0
+        has_args = (e_flags & 4) != 0
+
+        # 1. Steps: non-device with step_num.
+        step_mask = (~is_dev) & has_step
+        if np.any(step_mask):
+            step_id_p.append(e_step_num[step_mask])
+            step_start_p.append(e_start[step_mask])
+            step_end_p.append(e_end[step_mask])
+
+        # 2. Check if any host events need exec/api_call interleaving.
+        exec_str_lut = np.fromiter(
+            (s.startswith(_EXECUTE_PREFIX) for s in c_strs),
+            dtype=np.bool_,
+            count=len(c_strs),
+        )
+        host_active = (~is_dev) & has_args & (~has_step)
+        exec_mask = host_active & exec_str_lut[e_name] & (e_arg != 0)
+        rc_mask = host_active & (~has_hlo) & (e_corr >= 0)
+        op_mask = (is_dev & allowed) | (host_active & has_hlo)
+
+        has_exec = bool(np.any(exec_mask))
+        has_rc = bool(np.any(rc_mask))
+        has_op = bool(np.any(op_mask))
+
+        # Fast vectorized path when only ops (or no interleaved host/op events).
+        if has_op and not has_exec and not has_rc:
+            if np.all(op_mask):
+                o_nm, o_an, o_tf, o_ho, o_md, o_dt = (
+                    e_name,
+                    e_arg,
+                    e_tf,
+                    e_hlo,
+                    e_mod,
+                    e_det,
+                )
+                o_st, o_en, o_co = e_start, e_end, e_corr
+                o_str = th_stream[e_th]
+                o_dev = np.where(is_dev, th_dev_ord[e_th], e_dev_ord)
             else:
-                has_step_num = False
-                step_num = 0
-                has_hlo_op = False
-                corr_id = -1
-                ev_dev_ord = 0
-                arg_name = ""
-                tf_op = ""
-                hlo_op = ""
-                hlo_module = ""
-                module = ""
-                memcpy_det = ""
-                memset_det = ""
-
-            if has_step_num and not is_device:
-                builder.add_step(step_num, start_ns, end_ns)
-                continue
-            if not is_device and ename.startswith(_EXECUTE_PREFIX) and arg_name:
-                builder.add_execution(arg_name, start_ns, end_ns)
-            if not is_device and not has_hlo_op:
-                if corr_id >= 0:
-                    htid = host_thread_ids.get(pt)
-                    if htid is None:
-                        htid = len(host_thread_ids)
-                        host_thread_ids[pt] = htid
-                    builder.add_api_call(ename, start_ns, end_ns, htid, corr_id)
-                continue
-            if is_device and not line_allowed:
-                continue
-            mod = hlo_module or module
-            details = memcpy_det or memset_det
-            device = dev_ord if is_device else ev_dev_ord
-            builder.add_op(
-                ename,
-                arg_name,
-                tf_op,
-                hlo_op,
-                mod,
-                details,
-                start_ns,
-                end_ns,
-                stream,
-                device,
-                corr_id,
+                o_nm = e_name[op_mask]
+                o_an = e_arg[op_mask]
+                o_tf = e_tf[op_mask]
+                o_ho = e_hlo[op_mask]
+                o_md = e_mod[op_mask]
+                o_dt = e_det[op_mask]
+                o_st = e_start[op_mask]
+                o_en = e_end[op_mask]
+                o_co = e_corr[op_mask]
+                o_th = e_th[op_mask]
+                o_str = th_stream[o_th]
+                o_dev = np.where(
+                    is_dev[op_mask], th_dev_ord[o_th], e_dev_ord[op_mask]
+                )
+            gn, gs, gsp, gh, gm, gc, gb = _build_derived_op_columns(
+                c_strs, name_map, names, o_nm, o_an, o_tf, o_ho, o_md, o_dt
             )
+            op_name_p.append(gn)
+            op_scope_p.append(gs)
+            op_spath_p.append(gsp)
+            op_hlo_p.append(gh)
+            op_mod_p.append(gm)
+            op_cat_p.append(gc)
+            op_start_p.append(o_st)
+            op_end_p.append(o_en)
+            op_bytes_p.append(gb)
+            op_stream_p.append(o_str)
+            op_dev_p.append(o_dev)
+            op_corr_p.append(o_co)
+            continue
 
+        # General interleaved path (only touches active rows via flatnonzero).
+        active_idx = np.flatnonzero(exec_mask | rc_mask | op_mask)
+        if len(active_idx) == 0:
+            continue
+        em_l: list[int] = []
+        es_l: list[int] = []
+        ee_l: list[int] = []
+        rn_l: list[int] = []
+        rs_l: list[int] = []
+        re_l: list[int] = []
+        rt_l: list[int] = []
+        rc_l: list[int] = []
+        on_l: list[int] = []
+        os_l: list[int] = []
+        osp_l: list[int] = []
+        oh_l: list[int] = []
+        om_l: list[int] = []
+        oc_l: list[int] = []
+        ost_l: list[int] = []
+        oen_l: list[int] = []
+        ob_l: list[int] = []
+        ostr_l: list[int] = []
+        odv_l: list[int] = []
+        oco_l: list[int] = []
+
+        for idx in active_idx.tolist():
+            st = int(e_start[idx])
+            en = int(e_end[idx])
+            if exec_mask[idx]:
+                em_l.append(intern(c_strs[int(e_arg[idx])]))
+                es_l.append(st)
+                ee_l.append(en)
+            if rc_mask[idx]:
+                pt = c_ths[int(e_th[idx])]
+                htid = host_thread_ids.get(pt)
+                if htid is None:
+                    htid = len(host_thread_ids)
+                    host_thread_ids[pt] = htid
+                rn_l.append(intern(c_strs[int(e_name[idx])]))
+                rs_l.append(st)
+                re_l.append(en)
+                rt_l.append(htid)
+                rc_l.append(int(e_corr[idx]))
+            elif op_mask[idx]:
+                nm = c_strs[int(e_name[idx])]
+                an = c_strs[int(e_arg[idx])]
+                tf = c_strs[int(e_tf[idx])]
+                ho = c_strs[int(e_hlo[idx])]
+                md = c_strs[int(e_mod[idx])]
+                dt = c_strs[int(e_det[idx])]
+                sc, sp = _compute_scope(an, tf, md)
+                on_l.append(intern(nm))
+                os_l.append(intern(sc))
+                osp_l.append(intern(sp))
+                oh_l.append(intern(ho))
+                om_l.append(intern(md))
+                oc_l.append(_classify_op(nm, ho))
+                ost_l.append(st)
+                oen_l.append(en)
+                ob_l.append(_parse_transfer_bytes(dt))
+                ti = int(e_th[idx])
+                ostr_l.append(int(th_stream[ti]))
+                odv_l.append(
+                    int(th_dev_ord[ti]) if is_dev[idx] else int(e_dev_ord[idx])
+                )
+                oco_l.append(int(e_corr[idx]))
+
+        if em_l:
+            exec_mod_p.append(np.asarray(em_l, dtype=np.int32))
+            exec_start_p.append(np.asarray(es_l, dtype=np.int64))
+            exec_end_p.append(np.asarray(ee_l, dtype=np.int64))
+        if rn_l:
+            rc_name_p.append(np.asarray(rn_l, dtype=np.int32))
+            rc_start_p.append(np.asarray(rs_l, dtype=np.int64))
+            rc_end_p.append(np.asarray(re_l, dtype=np.int64))
+            rc_thread_p.append(np.asarray(rt_l, dtype=np.int64))
+            rc_corr_p.append(np.asarray(rc_l, dtype=np.int64))
+        if on_l:
+            op_name_p.append(np.asarray(on_l, dtype=np.int32))
+            op_scope_p.append(np.asarray(os_l, dtype=np.int32))
+            op_spath_p.append(np.asarray(osp_l, dtype=np.int32))
+            op_hlo_p.append(np.asarray(oh_l, dtype=np.int32))
+            op_mod_p.append(np.asarray(om_l, dtype=np.int32))
+            op_cat_p.append(np.asarray(oc_l, dtype=np.int8))
+            op_start_p.append(np.asarray(ost_l, dtype=np.int64))
+            op_end_p.append(np.asarray(oen_l, dtype=np.int64))
+            op_bytes_p.append(np.asarray(ob_l, dtype=np.int64))
+            op_stream_p.append(np.asarray(ostr_l, dtype=np.int64))
+            op_dev_p.append(np.asarray(odv_l, dtype=np.int64))
+            op_corr_p.append(np.asarray(oco_l, dtype=np.int64))
+
+    rc_start_all = _cat(rc_start_p, np.int64)
+    rc_corr_all = _cat(rc_corr_p, np.int64)
+    op_corr_all = _cat(op_corr_p, np.int64)
+    op_launch_ns = _json_events.resolve_launches_first(
+        rc_corr_all, rc_start_all, op_corr_all
+    )
     finish_s = time.perf_counter() - t_finish
-    return builder.finish(
-        {
+    return {
+        "format": "json",
+        "names": names,
+        "op_name": _cat(op_name_p, np.int32),
+        "op_scope": _cat(op_scope_p, np.int32),
+        "op_scope_path": _cat(op_spath_p, np.int32),
+        "op_hlo_op": _cat(op_hlo_p, np.int32),
+        "op_hlo_module": _cat(op_mod_p, np.int32),
+        "op_category": _cat(op_cat_p, np.int8),
+        "op_start": _cat(op_start_p, np.int64),
+        "op_end": _cat(op_end_p, np.int64),
+        "op_bytes": _cat(op_bytes_p, np.int64),
+        "op_stream": _cat(op_stream_p, np.int64),
+        "op_device": _cat(op_dev_p, np.int64),
+        "op_correlation": op_corr_all,
+        "op_launch_ns": op_launch_ns,
+        "step_id": _cat(step_id_p, np.int64),
+        "step_start": _cat(step_start_p, np.int64),
+        "step_end": _cat(step_end_p, np.int64),
+        "exec_module": _cat(exec_mod_p, np.int32),
+        "exec_start": _cat(exec_start_p, np.int64),
+        "exec_end": _cat(exec_end_p, np.int64),
+        "rcall_name": _cat(rc_name_p, np.int32),
+        "rcall_start": rc_start_all,
+        "rcall_end": _cat(rc_end_p, np.int64),
+        "rcall_thread": _cat(rc_thread_p, np.int64),
+        "rcall_correlation": rc_corr_all,
+        "timing": {
             "read": read_s,
             "split": max(0.0, split_s),
             "submit_wait": wait_s,
             "finish": finish_s,
-        }
-    )
+        },
+    }
 
 
 # ---------------------------------------------------------------------------
-# 2. XPlane protobuf reader.
-
-
-def _stat_as_string(kind: int, val: Any, stat_meta: dict[int, str]) -> str:
-    if kind in (4, 5):  # str / bytes
-        return str(val)
-    if kind == 6:  # ref_value
-        return stat_meta.get(int(val), "")
-    if kind in (2, 3):  # uint64 / int64
-        iv = int(val)
-        return "" if iv == 0 else str(iv)
-    if kind == 1:  # double
-        dv = float(val)
-        return "" if dv == 0.0 else f"{dv:.17g}"
-    return ""
-
-
-def _stat_as_nonneg(
-    kind: int, val: Any, stat_meta: dict[int, str]
-) -> int | None:
-    if kind == 3:
-        iv = int(val)
-        return iv if iv >= 0 else None
-    if kind == 2:
-        uv = int(val)
-        return uv if uv <= _I64_MAX else None
-    if kind in (4, 5):
-        return _parse_nonneg_digits(str(val))
-    if kind == 6:
-        ref_text = stat_meta.get(int(val))
-        return None if ref_text is None else _parse_nonneg_digits(ref_text)
-    return None
-
-
-def _stat_as_signed(
-    kind: int, val: Any, stat_meta: dict[int, str]
-) -> int | None:
-    if kind == 3:
-        return int(val)
-    if kind == 2:
-        uv = int(val)
-        return uv if uv <= _I64_MAX else None
-    if kind in (4, 5):
-        return _parse_signed_digits(str(val))
-    if kind == 6:
-        ref_text = stat_meta.get(int(val))
-        return None if ref_text is None else _parse_signed_digits(ref_text)
-    return None
-
-
-def _parse_xplane_payload(
-    payload: bytes,
-) -> tuple[
-    list[tuple[int, int, int]],
-    list[tuple[str, int, int]],
-    list[tuple[str, int, int, int, int]],
-    list[tuple[Any, ...]],
-]:
-    plane_name, lines, event_meta, stat_meta = _jax_proto.decode_xplane(payload)
-    if not lines:
-        return [], [], [], []
-    dev_ord = _parse_device_ordinal(plane_name)
-    is_device = dev_ord is not None
-    device_ordinal = 0 if dev_ord is None else dev_ord
-
-    line_prefix = ""
-    if is_device:
-        line_prefix = _select_device_line_prefix(
-            [disp if disp else name for _, name, disp, _, _ in lines]
-        )
-
-    key_map: dict[int, str] = {
-        mid: mname
-        for mid, mname in stat_meta.items()
-        if mname in _INTERESTING_ARGS
-    }
-
-    steps: list[tuple[int, int, int]] = []
-    execs: list[tuple[str, int, int]] = []
-    calls: list[tuple[str, int, int, int, int]] = []
-    ops: list[tuple[Any, ...]] = []
-
-    for line_id, lname, ldisp, line_ts_ns, events in lines:
-        eff_lname = ldisp if ldisp else lname
-        if is_device and line_prefix and not eff_lname.startswith(line_prefix):
-            continue
-        stream = line_id % _STREAM_MOD
-
-        for is_occ, meta_id, offset_ns, dur_ns, ev_stats in events:
-            if is_occ or dur_ns <= 0:
-                continue
-            start_ns = line_ts_ns + offset_ns
-            end_ns = start_ns + dur_ns
-
-            meta = event_meta.get(meta_id)
-            has_step_num = False
-            step_num = 0
-            has_hlo_op = False
-            corr_id = -1
-            ev_dev_ord = 0
-            arg_name = ""
-            tf_op = ""
-            hlo_op = ""
-            hlo_module = ""
-            module = ""
-            memcpy_det = ""
-            memset_det = ""
-
-            stat_sources = (
-                (meta[2], ev_stats)
-                if meta is not None and meta[2]
-                else (ev_stats,)
-            )
-            for stat_list in stat_sources:
-                for smid, skind, sval in stat_list:
-                    key = key_map.get(smid)
-                    if key is None:
-                        continue
-                    if key == "step_num":
-                        sn = _stat_as_signed(skind, sval, stat_meta)
-                        if sn is not None:
-                            has_step_num = True
-                            step_num = sn
-                    elif key == "correlation_id":
-                        cid = _stat_as_nonneg(skind, sval, stat_meta)
-                        if cid is not None:
-                            corr_id = cid
-                    elif key == "device_ordinal":
-                        ov = _stat_as_nonneg(skind, sval, stat_meta)
-                        if ov is not None:
-                            ev_dev_ord = ov
-                    elif key == "hlo_op":
-                        has_hlo_op = True
-                        hlo_op = _stat_as_string(skind, sval, stat_meta)
-                    elif key == "hlo_module":
-                        hlo_module = _stat_as_string(skind, sval, stat_meta)
-                    elif key == "module":
-                        module = _stat_as_string(skind, sval, stat_meta)
-                    elif key == "name":
-                        arg_name = _stat_as_string(skind, sval, stat_meta)
-                    elif key == "tf_op":
-                        tf_op = _stat_as_string(skind, sval, stat_meta)
-                    elif key == "memcpy_details":
-                        memcpy_det = _stat_as_string(skind, sval, stat_meta)
-                    elif key == "Memset_details":
-                        memset_det = _stat_as_string(skind, sval, stat_meta)
-
-            if has_step_num and not is_device:
-                steps.append((step_num, start_ns, end_ns))
-                continue
-
-            ename = (
-                (meta[1] if meta[1] else meta[0]) if meta is not None else ""
-            )
-            if not is_device and ename.startswith(_EXECUTE_PREFIX) and arg_name:
-                execs.append((arg_name, start_ns, end_ns))
-
-            if not is_device and not has_hlo_op:
-                if corr_id >= 0:
-                    calls.append((ename, start_ns, end_ns, line_id, corr_id))
-                continue
-
-            mod = hlo_module or module
-            details = memcpy_det or memset_det
-            dev = device_ordinal if is_device else ev_dev_ord
-            ops.append(
-                (
-                    ename,
-                    arg_name,
-                    tf_op,
-                    hlo_op,
-                    mod,
-                    details,
-                    start_ns,
-                    end_ns,
-                    stream,
-                    dev,
-                    corr_id,
-                )
-            )
-    return steps, execs, calls, ops
+# 2. XPlane protobuf reader (two-pass nogil Cython per plane).
 
 
 def _read_jax_xplane(path: str, threads: int) -> dict[str, Any]:
@@ -931,8 +868,9 @@ def _read_jax_xplane(path: str, threads: int) -> dict[str, Any]:
     read_s = 0.0
     split_s = 0.0
     wait_s = 0.0
-    pending: list[futures.Future[Any]] = []
-    planes: list[Any] = []
+    pending: list[futures.Future[dict[str, Any] | None]] = []
+    planes: list[dict[str, Any] | None] = []
+    parse_plane = _jax_proto.parse_xplane_fast
 
     pool = (
         futures.ThreadPoolExecutor(max_workers=threads) if threads > 1 else None
@@ -954,10 +892,10 @@ def _read_jax_xplane(path: str, threads: int) -> dict[str, Any]:
             for payload in frames:
                 if pool is not None:
                     t_sub = time.perf_counter()
-                    pending.append(pool.submit(_parse_xplane_payload, payload))
+                    pending.append(pool.submit(parse_plane, payload))
                     wait_s += time.perf_counter() - t_sub
                 else:
-                    planes.append(_parse_xplane_payload(payload))
+                    planes.append(parse_plane(payload))
         splitter.finish()
         t_finish = time.perf_counter()
         if pool is not None:
@@ -966,33 +904,152 @@ def _read_jax_xplane(path: str, threads: int) -> dict[str, Any]:
         if pool is not None:
             pool.shutdown(wait=True, cancel_futures=True)
 
-    builder = _JaxEventBuilder("xplane")
-    next_thread_id = 0
-    for steps, execs, calls, ops in planes:
-        line_thread_map: dict[int, int] = {}
-        for step_num, start_ns, end_ns in steps:
-            builder.add_step(step_num, start_ns, end_ns)
-        for module, start_ns, end_ns in execs:
-            builder.add_execution(module, start_ns, end_ns)
-        for ename, start_ns, end_ns, line_id, corr_id in calls:
-            tid = line_thread_map.get(line_id)
-            if tid is None:
-                tid = next_thread_id
-                next_thread_id += 1
-                line_thread_map[line_id] = tid
-            builder.add_api_call(ename, start_ns, end_ns, tid, corr_id)
-        for op in ops:
-            builder.add_op(*op)
+    name_map: dict[str, int] = {}
+    names: list[str] = []
 
+    def intern(text: str) -> int:
+        code = name_map.get(text)
+        if code is None:
+            code = len(names)
+            name_map[text] = code
+            names.append(text)
+        return code
+
+    op_name_p: list[np.ndarray] = []
+    op_scope_p: list[np.ndarray] = []
+    op_spath_p: list[np.ndarray] = []
+    op_hlo_p: list[np.ndarray] = []
+    op_mod_p: list[np.ndarray] = []
+    op_cat_p: list[np.ndarray] = []
+    op_start_p: list[np.ndarray] = []
+    op_end_p: list[np.ndarray] = []
+    op_bytes_p: list[np.ndarray] = []
+    op_stream_p: list[np.ndarray] = []
+    op_dev_p: list[np.ndarray] = []
+    op_corr_p: list[np.ndarray] = []
+
+    step_id_p: list[np.ndarray] = []
+    step_start_p: list[np.ndarray] = []
+    step_end_p: list[np.ndarray] = []
+
+    exec_mod_p: list[np.ndarray] = []
+    exec_start_p: list[np.ndarray] = []
+    exec_end_p: list[np.ndarray] = []
+
+    rc_name_p: list[np.ndarray] = []
+    rc_start_p: list[np.ndarray] = []
+    rc_end_p: list[np.ndarray] = []
+    rc_thread_p: list[np.ndarray] = []
+    rc_corr_p: list[np.ndarray] = []
+
+    next_thread_id = 0
+    for pln in planes:
+        if pln is None:
+            continue
+        p_strs: list[str] = pln["strings"]
+
+        if len(pln["s_id"]):
+            step_id_p.append(pln["s_id"])
+            step_start_p.append(pln["s_start"])
+            step_end_p.append(pln["s_end"])
+
+        if len(pln["ex_mod"]):
+            exec_mod_p.append(
+                np.asarray(
+                    [intern(p_strs[i]) for i in pln["ex_mod"].tolist()],
+                    dtype=np.int32,
+                )
+            )
+            exec_start_p.append(pln["ex_start"])
+            exec_end_p.append(pln["ex_end"])
+
+        if len(pln["rc_name"]):
+            line_thread_map: dict[int, int] = {}
+            th_out: list[int] = []
+            for lid in pln["rc_thread"].tolist():
+                tid = line_thread_map.get(lid)
+                if tid is None:
+                    tid = next_thread_id
+                    next_thread_id += 1
+                    line_thread_map[lid] = tid
+                th_out.append(tid)
+            rc_name_p.append(
+                np.asarray(
+                    [intern(p_strs[i]) for i in pln["rc_name"].tolist()],
+                    dtype=np.int32,
+                )
+            )
+            rc_start_p.append(pln["rc_start"])
+            rc_end_p.append(pln["rc_end"])
+            rc_thread_p.append(np.asarray(th_out, dtype=np.int64))
+            rc_corr_p.append(pln["rc_corr"])
+
+        if len(pln["op_name"]):
+            gn, gs, gsp, gh, gm, gc, gb = _build_derived_op_columns(
+                p_strs,
+                name_map,
+                names,
+                pln["op_name"],
+                pln["op_arg_name"],
+                pln["op_tf_op"],
+                pln["op_hlo_op"],
+                pln["op_mod"],
+                pln["op_det"],
+            )
+            op_name_p.append(gn)
+            op_scope_p.append(gs)
+            op_spath_p.append(gsp)
+            op_hlo_p.append(gh)
+            op_mod_p.append(gm)
+            op_cat_p.append(gc)
+            op_start_p.append(pln["op_start"])
+            op_end_p.append(pln["op_end"])
+            op_bytes_p.append(gb)
+            op_stream_p.append(pln["op_stream"])
+            op_dev_p.append(pln["op_dev"])
+            op_corr_p.append(pln["op_corr"])
+
+    rc_start_all = _cat(rc_start_p, np.int64)
+    rc_corr_all = _cat(rc_corr_p, np.int64)
+    op_corr_all = _cat(op_corr_p, np.int64)
+    op_launch_ns = _json_events.resolve_launches_first(
+        rc_corr_all, rc_start_all, op_corr_all
+    )
     finish_s = time.perf_counter() - t_finish
-    return builder.finish(
-        {
+    return {
+        "format": "xplane",
+        "names": names,
+        "op_name": _cat(op_name_p, np.int32),
+        "op_scope": _cat(op_scope_p, np.int32),
+        "op_scope_path": _cat(op_spath_p, np.int32),
+        "op_hlo_op": _cat(op_hlo_p, np.int32),
+        "op_hlo_module": _cat(op_mod_p, np.int32),
+        "op_category": _cat(op_cat_p, np.int8),
+        "op_start": _cat(op_start_p, np.int64),
+        "op_end": _cat(op_end_p, np.int64),
+        "op_bytes": _cat(op_bytes_p, np.int64),
+        "op_stream": _cat(op_stream_p, np.int64),
+        "op_device": _cat(op_dev_p, np.int64),
+        "op_correlation": op_corr_all,
+        "op_launch_ns": op_launch_ns,
+        "step_id": _cat(step_id_p, np.int64),
+        "step_start": _cat(step_start_p, np.int64),
+        "step_end": _cat(step_end_p, np.int64),
+        "exec_module": _cat(exec_mod_p, np.int32),
+        "exec_start": _cat(exec_start_p, np.int64),
+        "exec_end": _cat(exec_end_p, np.int64),
+        "rcall_name": _cat(rc_name_p, np.int32),
+        "rcall_start": rc_start_all,
+        "rcall_end": _cat(rc_end_p, np.int64),
+        "rcall_thread": _cat(rc_thread_p, np.int64),
+        "rcall_correlation": rc_corr_all,
+        "timing": {
             "read": read_s,
             "split": max(0.0, split_s),
             "submit_wait": wait_s,
             "finish": finish_s,
-        }
-    )
+        },
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -1138,23 +1195,23 @@ def _apply_debug_ann(
     )
     if key not in _INTERESTING_ARGS:
         return
-    if vkind in (5, 6):  # str / legacy_json
+    if vkind in (5, 6):
         _apply_kv_str(key, str(val_obj), out)
-    elif vkind == 7:  # string_value_iid
+    elif vkind == 7:
         s = seq.annotation_strings.get(int(val_obj))
         if s is not None:
             _apply_kv_str(key, s, out)
-    elif vkind == 3:  # int
+    elif vkind == 3:
         _apply_kv_int(key, int(val_obj), out)
-    elif vkind == 2:  # uint
+    elif vkind == 2:
         uv = int(val_obj)
         if uv <= _I64_MAX:
             _apply_kv_int(key, uv, out)
-    elif vkind == 4:  # double
+    elif vkind == 4:
         dv = float(val_obj)
         if dv != 0.0:
             _apply_kv_str(key, f"{dv:.17g}", out)
-    elif vkind == 1:  # bool
+    elif vkind == 1:
         if val_obj:
             _apply_kv_str(key, "True", out)
     elif key == "hlo_op":
@@ -1199,6 +1256,7 @@ def _read_jax_pftrace(path: str) -> dict[str, Any]:
     open_slices: dict[int, list[tuple[str, int, _SliceArgs]]] = {}
     buffered: list[tuple[bool, int, int, int, str, int, int, _SliceArgs]] = []
     chrome_metas: list[tuple[bool, int, int, str]] = []
+    decode_pkt = _jax_proto.decode_perfetto_packet
 
     read_s = 0.0
     parse_s = 0.0
@@ -1213,9 +1271,9 @@ def _read_jax_pftrace(path: str) -> dict[str, Any]:
         t1 = time.perf_counter()
         read_s += t1 - t0
         frames = splitter.feed(block)
+        tp0 = time.perf_counter()
         for payload in frames:
-            tp0 = time.perf_counter()
-            pkt = _jax_proto.decode_perfetto_packet(payload)
+            pkt = decode_pkt(payload)
             seq_id = int(pkt.get("seq_id", 0))
             seq = sequences.get(seq_id)
             if seq is None:
@@ -1294,11 +1352,11 @@ def _read_jax_pftrace(path: str) -> dict[str, Any]:
                     _apply_debug_ann(ann, seq, sargs)
 
                 ev_type = int(te.get("type", 0))
-                if ev_type == 1:  # TYPE_SLICE_BEGIN
+                if ev_type == 1:
                     open_slices.setdefault(track_uuid, []).append(
                         (ename, ts_ns, sargs)
                     )
-                elif ev_type == 2:  # TYPE_SLICE_END
+                elif ev_type == 2:
                     stack = open_slices.get(track_uuid)
                     if stack:
                         open_name, open_start, open_args = stack.pop()
@@ -1318,10 +1376,7 @@ def _read_jax_pftrace(path: str) -> dict[str, Any]:
                             )
                 elif ev_type == 0 and "legacy" in te:
                     leg = te["legacy"]
-                    if (
-                        leg.get("phase") == 88  # 'X'
-                        and leg.get("duration_us", 0) > 0
-                    ):
+                    if leg.get("phase") == 88 and leg.get("duration_us", 0) > 0:
                         end_ns = ts_ns + int(leg["duration_us"]) * 1000
                         buffered.append(
                             (
@@ -1349,14 +1404,14 @@ def _read_jax_pftrace(path: str) -> dict[str, Any]:
                     sargs = _SliceArgs()
                     for carg in cargs:
                         _apply_chrome_arg(carg, string_table, sargs)
-                    if phase == 77:  # 'M'
+                    if phase == 77:
                         if ename == "process_name":
                             chrome_metas.append((False, pid, 0, sargs.arg_name))
                         elif ename == "thread_name":
                             chrome_metas.append(
                                 (True, pid, tid, sargs.arg_name)
                             )
-                    elif phase == 88:  # 'X'
+                    elif phase == 88:
                         dur_ns = dur * 1000
                         if dur_ns > 0:
                             start_ns = ts * 1000
@@ -1372,12 +1427,11 @@ def _read_jax_pftrace(path: str) -> dict[str, Any]:
                                     sargs,
                                 )
                             )
-            parse_s += time.perf_counter() - tp0
+        parse_s += time.perf_counter() - tp0
     splitter.finish()
 
     t_finish = time.perf_counter()
 
-    # Resolve TrackDescriptor hierarchy.
     resolved_tracks: dict[int, tuple[bool, int, int, str, int]] = {}
     device_proc_lines: dict[int, list[str]] = {}
     for uuid, info in descriptors.items():
@@ -1420,7 +1474,6 @@ def _read_jax_pftrace(path: str) -> dict[str, Any]:
         for pu, lnames in device_proc_lines.items()
     }
 
-    # Resolve legacy ChromeEventBundle metadata.
     chrome_proc_names: dict[int, str] = {}
     chrome_thread_names: dict[tuple[int, int], str] = {}
     chrome_pid_threads: dict[int, list[tuple[int, int]]] = {}
@@ -1543,22 +1596,7 @@ def read_jax(
     chunk_bytes: int = 32 << 20,
     block_bytes: int = 8 << 20,
 ) -> dict[str, Any]:
-    """Reads a JAX/XProf trace into dictionary-coded NumPy columns.
-
-    Args:
-        path: Path to a Chrome JSON, XPlane protobuf, or Perfetto protobuf file.
-        format: ``"auto"``, ``"json"``, ``"xplane"``, or ``"pftrace"``.
-        threads: Worker threads (0 = all usable CPUs).
-        chunk_bytes: Target JSON chunk size (>= 64).
-        block_bytes: Streaming read block size (>= 1).
-
-    Returns:
-        Dictionary matching CTA's JAX column layout.
-
-    Raises:
-        ValueError: On malformed input, unknown format, or invalid arguments.
-        RuntimeError: When the file cannot be opened or read.
-    """
+    """Reads a JAX/XProf trace (Chrome JSON, XPlane, or Perfetto)."""
     if threads < 0:
         raise ValueError("threads must be >= 0")
     if block_bytes < 1:
@@ -1566,10 +1604,9 @@ def read_jax(
     if chunk_bytes < 64:
         raise ValueError("chunk_bytes must be at least 64")
     workers = max(1, os.cpu_count() or 1) if threads == 0 else threads
-
-    resolved = _resolve_format(path, format)
-    if resolved == "json":
+    fmt = _resolve_format(path, format)
+    if fmt == "json":
         return _read_jax_json(path, workers, chunk_bytes, block_bytes)
-    if resolved == "xplane":
+    if fmt == "xplane":
         return _read_jax_xplane(path, workers)
     return _read_jax_pftrace(path)

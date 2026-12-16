@@ -35,7 +35,6 @@ def _config(
     cache_dir: str | pathlib.Path,
     gates: dict[str, float] | None = None,
     allow_missing_gates: bool = False,
-    accelerator: str = "auto",
 ) -> models.AnalysisConfig:
     """Builds the config; empty sequences mean "all", like None."""
     return models.AnalysisConfig(
@@ -50,7 +49,6 @@ def _config(
         ranks=tuple(ranks) if ranks else None,
         devices=tuple(devices) if devices else None,
         cache_dir=pathlib.Path(cache_dir),
-        accelerator=accelerator,
     )
 
 
@@ -85,7 +83,6 @@ def analyze(
     devices: Sequence[int] | None = None,
     cache_dir: str | pathlib.Path = ".cta_cache",
     label: str | None = None,
-    accelerator: str = "auto",
 ) -> models.Report:
     """Analyses a single trace, run bundle directory or multi-trial group.
 
@@ -103,8 +100,6 @@ def analyze(
         devices: Analyse only these GPU devices; None or empty means all.
         cache_dir: Directory of the Parquet ingest cache.
         label: Label of the group; defaults to the bundle's label.
-        accelerator: ``auto``, ``cpu`` or ``cuda``; the CPU is the fallback
-            when a GPU is missing (see ``cta._device``).
 
     Returns:
         The report, in ``"single"`` mode.
@@ -125,7 +120,6 @@ def analyze(
         ranks=ranks,
         devices=devices,
         cache_dir=cache_dir,
-        accelerator=accelerator,
     )
     return engine.run_comparison((group,), config)
 
@@ -146,7 +140,6 @@ def compare(
     devices: Sequence[int] | None = None,
     cache_dir: str | pathlib.Path = ".cta_cache",
     labels: Sequence[str] | None = None,
-    accelerator: str = "auto",
 ) -> models.Report:
     """Compares a baseline with one or more candidates.
 
@@ -173,8 +166,6 @@ def compare(
         cache_dir: Directory of the Parquet ingest cache.
         labels: Labels for the inputs, in order; inputs past the end of
             the list keep their default label.
-        accelerator: ``auto``, ``cpu`` or ``cuda``; the CPU is the fallback
-            when a GPU is missing (see ``cta._device``).
 
     Returns:
         The report, in ``"pair"`` or ``"multi"`` mode.
@@ -204,7 +195,6 @@ def compare(
         ranks=ranks,
         devices=devices,
         cache_dir=cache_dir,
-        accelerator=accelerator,
     )
     return engine.run_comparison(_with_distinct_labels(groups), config)
 

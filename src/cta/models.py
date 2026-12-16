@@ -96,9 +96,6 @@ class AnalysisConfig:
             innermost scope; N >= 1 uses the N-th enclosing level, counted
             from the outermost.
         cache_dir: Directory of the Parquet ingest cache.
-        accelerator: Where table queries run: ``"auto"`` (Polars GPU when a
-            CUDA GPU is available and the table is large enough), ``"cpu"``
-            or ``"cuda"``. The CPU is the fallback (see ``cta._device``).
     """
 
     aspects: tuple[str, ...] | None = None
@@ -108,14 +105,12 @@ class AnalysisConfig:
     collective_algorithm: str = "ring"
     alpha: float = 0.05
     allow_missing_gates: bool = False
-    plots: list[dict[str, Any]] = dataclasses.field(default_factory=list)
     ranks: tuple[int, ...] | None = None
     devices: tuple[int, ...] | None = None
     scope_depth: int | None = None
     cache_dir: pathlib.Path = dataclasses.field(
         default_factory=lambda: pathlib.Path(".cta_cache")
     )
-    accelerator: str = "auto"
 
 
 @dataclasses.dataclass(slots=True, frozen=True)
@@ -205,20 +200,6 @@ class AspectResult:
             f"Available: {['summary', *self.details]}"
         )
 
-    def to_pandas(self, table: str = "summary") -> Any:
-        """Returns one of the aspect's tables as a pandas DataFrame.
-
-        Args:
-            table: ``"summary"`` or the name of a details table.
-
-        Returns:
-            The requested table, converted to pandas.
-
-        Raises:
-            KeyError: The aspect has no table named ``table``.
-        """
-        return self.to_polars(table).to_pandas()
-
 
 @dataclasses.dataclass(slots=True)
 class Report:
@@ -279,21 +260,6 @@ class Report:
             KeyError: The aspect or the table does not exist.
         """
         return self.aspect(aspect).to_polars(table)
-
-    def to_pandas(self, aspect: str, table: str = "summary") -> Any:
-        """Returns one table of one aspect as a pandas DataFrame.
-
-        Args:
-            aspect: Registered name of the aspect.
-            table: ``"summary"`` or the name of a details table.
-
-        Returns:
-            The requested table, converted to pandas.
-
-        Raises:
-            KeyError: The aspect or the table does not exist.
-        """
-        return self.aspect(aspect).to_pandas(table)
 
     def plot(
         self,

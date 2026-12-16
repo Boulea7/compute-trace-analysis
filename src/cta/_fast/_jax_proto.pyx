@@ -2,11 +2,14 @@
 """Pure-C Cython protobuf wire decoders for JAX XPlane and Perfetto traces."""
 
 from libc.stdint cimport int8_t, int32_t, int64_t, uint8_t, uint32_t, uint64_t
-from libc.stdlib cimport free, malloc, realloc
-from libc.string cimport memcpy
+from libc.stdio cimport snprintf
+from libc.stdlib cimport calloc, free, malloc, realloc
+from libc.string cimport memcmp, memcpy
 
 from cpython.bytes cimport PyBytes_FromStringAndSize
 from cpython.unicode cimport PyUnicode_DecodeUTF8
+
+import numpy as np
 
 cdef uint64_t _I64_MAX_U = 0x7FFFFFFFFFFFFFFFULL
 
@@ -1299,3 +1302,1191 @@ def decode_perfetto_packet(const unsigned char[::1] payload) -> dict[str, object
             if not _skip_field(data, size, &pos, w):
                 raise ValueError("invalid Perfetto protobuf")
     return out
+
+
+# ---------------------------------------------------------------------------
+# Fast two-pass nogil XPlane -> flat columnar NumPy decoder.
+
+cdef int64_t _XP_I64_MAX = 9223372036854775807
+cdef uint64_t _XP_U64_I64_MAX = 9223372036854775807
+cdef uint64_t _XP_U64_I64_MIN_ABS = <uint64_t>9223372036854775808
+
+# Interesting stat key enum values.
+cdef int8_t _SK_NONE = 0
+cdef int8_t _SK_NAME = 1
+cdef int8_t _SK_CORR = 2
+cdef int8_t _SK_STEP = 3
+cdef int8_t _SK_HLO_OP = 4
+cdef int8_t _SK_HLO_MOD = 5
+cdef int8_t _SK_MOD = 6
+cdef int8_t _SK_TF_OP = 7
+cdef int8_t _SK_MEMCPY = 8
+cdef int8_t _SK_MEMSET = 9
+cdef int8_t _SK_DEV_ORD = 10
+
+
+cdef struct _XpByteBuf:
+    uint8_t* data
+    size_t length
+    size_t cap
+
+
+cdef inline int _xbb_append(
+    _XpByteBuf* b, const uint8_t* src, size_t n
+) noexcept nogil:
+    cdef size_t need, ncap
+    cdef uint8_t* p
+    if n == 0:
+        return 0
+    need = b.length + n
+    if need > b.cap:
+        ncap = b.cap * 2 if b.cap >= 64 else 128
+        while ncap < need:
+            ncap *= 2
+        p = <uint8_t*>realloc(b.data, ncap)
+        if p == NULL:
+            return -1
+        b.data = p
+        b.cap = ncap
+    memcpy(b.data + b.length, src, n)
+    b.length += n
+    return 0
+
+
+cdef inline void _xbb_free(_XpByteBuf* b) noexcept nogil:
+    if b.data != NULL:
+        free(b.data)
+        b.data = NULL
+    b.length = 0
+    b.cap = 0
+
+
+cdef struct _XpI32Vec:
+    int32_t* data
+    size_t length
+    size_t cap
+
+
+cdef inline int _xi32_push(_XpI32Vec* v, int32_t val) noexcept nogil:
+    cdef size_t ncap
+    cdef int32_t* p
+    if v.length >= v.cap:
+        ncap = v.cap * 2 if v.cap >= 64 else 128
+        p = <int32_t*>realloc(v.data, ncap * sizeof(int32_t))
+        if p == NULL:
+            return -1
+        v.data = p
+        v.cap = ncap
+    v.data[v.length] = val
+    v.length += 1
+    return 0
+
+
+cdef inline void _xi32_free(_XpI32Vec* v) noexcept nogil:
+    if v.data != NULL:
+        free(v.data)
+        v.data = NULL
+
+
+cdef struct _XpI64Vec:
+    int64_t* data
+    size_t length
+    size_t cap
+
+
+cdef inline int _xi64_push(_XpI64Vec* v, int64_t val) noexcept nogil:
+    cdef size_t ncap
+    cdef int64_t* p
+    if v.length >= v.cap:
+        ncap = v.cap * 2 if v.cap >= 64 else 128
+        p = <int64_t*>realloc(v.data, ncap * sizeof(int64_t))
+        if p == NULL:
+            return -1
+        v.data = p
+        v.cap = ncap
+    v.data[v.length] = val
+    v.length += 1
+    return 0
+
+
+cdef inline void _xi64_free(_XpI64Vec* v) noexcept nogil:
+    if v.data != NULL:
+        free(v.data)
+        v.data = NULL
+
+
+cdef inline object _xi32_np(_XpI32Vec* v):
+    arr = np.empty(v.length, dtype=np.int32)
+    cdef int32_t[::1] dst = arr
+    if v.length > 0:
+        memcpy(&dst[0], v.data, v.length * sizeof(int32_t))
+    return arr
+
+
+cdef inline object _xi64_np(_XpI64Vec* v):
+    arr = np.empty(v.length, dtype=np.int64)
+    cdef int64_t[::1] dst = arr
+    if v.length > 0:
+        memcpy(&dst[0], v.data, v.length * sizeof(int64_t))
+    return arr
+
+
+cdef struct _XpStrPool:
+    _XpByteBuf arena
+    size_t* off
+    size_t* slen
+    uint64_t* hashes
+    int32_t count
+    int32_t cap
+    int32_t* table
+    size_t table_cap
+
+
+cdef inline uint64_t _xp_fnv1a(const uint8_t* s, size_t n) noexcept nogil:
+    cdef uint64_t h = <uint64_t>14695981039346656037
+    cdef size_t i
+    for i in range(n):
+        h ^= s[i]
+        h *= <uint64_t>1099511628211
+    return h
+
+
+cdef int _xsp_init(_XpStrPool* sp, size_t cap) noexcept nogil:
+    cdef size_t i
+    sp.arena.data = NULL; sp.arena.length = 0; sp.arena.cap = 0
+    sp.count = 0
+    sp.cap = <int32_t>cap
+    sp.off = <size_t*>malloc(cap * sizeof(size_t))
+    sp.slen = <size_t*>malloc(cap * sizeof(size_t))
+    sp.hashes = <uint64_t*>malloc(cap * sizeof(uint64_t))
+    sp.table_cap = cap * 2
+    sp.table = <int32_t*>malloc(sp.table_cap * sizeof(int32_t))
+    if sp.off == NULL or sp.slen == NULL or sp.hashes == NULL or sp.table == NULL:
+        return -1
+    for i in range(sp.table_cap):
+        sp.table[i] = -1
+    return 0
+
+
+cdef void _xsp_free(_XpStrPool* sp) noexcept nogil:
+    _xbb_free(&sp.arena)
+    if sp.off != NULL: free(sp.off)
+    if sp.slen != NULL: free(sp.slen)
+    if sp.hashes != NULL: free(sp.hashes)
+    if sp.table != NULL: free(sp.table)
+
+
+cdef int32_t _xsp_intern(
+    _XpStrPool* sp, const uint8_t* s, size_t n
+) noexcept nogil:
+    cdef uint64_t h = _xp_fnv1a(s, n)
+    cdef size_t mask = sp.table_cap - 1
+    cdef size_t slot = <size_t>(h & mask)
+    cdef size_t i, new_tcap, nslot
+    cdef int32_t idx, ncap
+    cdef int32_t* nt
+    cdef size_t* noff
+    cdef size_t* nslen
+    cdef uint64_t* nhash
+
+    while True:
+        idx = sp.table[slot]
+        if idx == -1:
+            break
+        if (
+            sp.hashes[idx] == h
+            and sp.slen[idx] == n
+            and (n == 0 or memcmp(sp.arena.data + sp.off[idx], s, n) == 0)
+        ):
+            return idx
+        slot = (slot + 1) & mask
+
+    if <size_t>(sp.count + 1) * 10 >= sp.table_cap * 7:
+        new_tcap = sp.table_cap * 2
+        nt = <int32_t*>malloc(new_tcap * sizeof(int32_t))
+        if nt == NULL:
+            return -1
+        for i in range(new_tcap):
+            nt[i] = -1
+        mask = new_tcap - 1
+        for idx in range(sp.count):
+            nslot = <size_t>(sp.hashes[idx] & mask)
+            while nt[nslot] != -1:
+                nslot = (nslot + 1) & mask
+            nt[nslot] = idx
+        free(sp.table)
+        sp.table = nt
+        sp.table_cap = new_tcap
+        slot = <size_t>(h & mask)
+        while sp.table[slot] != -1:
+            slot = (slot + 1) & mask
+
+    if sp.count >= sp.cap:
+        ncap = sp.cap * 2
+        noff = <size_t*>realloc(sp.off, ncap * sizeof(size_t))
+        nslen = <size_t*>realloc(sp.slen, ncap * sizeof(size_t))
+        nhash = <uint64_t*>realloc(sp.hashes, ncap * sizeof(uint64_t))
+        if noff == NULL or nslen == NULL or nhash == NULL:
+            if noff != NULL: sp.off = noff
+            if nslen != NULL: sp.slen = nslen
+            if nhash != NULL: sp.hashes = nhash
+            return -1
+        sp.off = noff
+        sp.slen = nslen
+        sp.hashes = nhash
+        sp.cap = ncap
+
+    idx = sp.count
+    sp.off[idx] = sp.arena.length
+    sp.slen[idx] = n
+    sp.hashes[idx] = h
+    if _xbb_append(&sp.arena, s, n) != 0:
+        return -1
+    sp.count += 1
+    sp.table[slot] = idx
+    return idx
+
+
+cdef inline int8_t _classify_stat_key(
+    const unsigned char* s, size_t n
+) noexcept nogil:
+    if n == 4 and memcmp(s, b"name", 4) == 0:
+        return _SK_NAME
+    if n == 5 and memcmp(s, b"tf_op", 5) == 0:
+        return _SK_TF_OP
+    if n == 6:
+        if memcmp(s, b"hlo_op", 6) == 0:
+            return _SK_HLO_OP
+        if memcmp(s, b"module", 6) == 0:
+            return _SK_MOD
+    elif n == 8 and memcmp(s, b"step_num", 8) == 0:
+        return _SK_STEP
+    elif n == 10 and memcmp(s, b"hlo_module", 10) == 0:
+        return _SK_HLO_MOD
+    elif n == 14:
+        if memcmp(s, b"correlation_id", 14) == 0:
+            return _SK_CORR
+        if memcmp(s, b"memcpy_details", 14) == 0:
+            return _SK_MEMCPY
+        if memcmp(s, b"Memset_details", 14) == 0:
+            return _SK_MEMSET
+        if memcmp(s, b"device_ordinal", 14) == 0:
+            return _SK_DEV_ORD
+    return _SK_NONE
+
+
+cdef inline int _xp_parse_nonneg(
+    const unsigned char* s, size_t n, int64_t* out
+) noexcept nogil:
+    cdef size_t i
+    cdef uint64_t acc = 0
+    cdef unsigned char c
+    if n == 0:
+        return 0
+    for i in range(n):
+        c = s[i]
+        if not (48 <= c <= 57):
+            return 0
+        if acc > (_XP_U64_I64_MAX - <uint64_t>(c - 48)) // 10:
+            return 0
+        acc = acc * 10 + <uint64_t>(c - 48)
+    out[0] = <int64_t>acc
+    return 1
+
+
+cdef inline int _xp_parse_signed(
+    const unsigned char* s, size_t n, int64_t* out
+) noexcept nogil:
+    cdef size_t i = 0
+    cdef bint neg = False
+    cdef uint64_t acc = 0, limit
+    cdef unsigned char c
+    if n == 0:
+        return 0
+    if s[0] == 45:
+        neg = True
+        i = 1
+        if n == 1:
+            return 0
+    limit = _XP_U64_I64_MIN_ABS if neg else _XP_U64_I64_MAX
+    while i < n:
+        c = s[i]
+        if not (48 <= c <= 57):
+            return 0
+        if acc > (limit - <uint64_t>(c - 48)) // 10:
+            return 0
+        acc = acc * 10 + <uint64_t>(c - 48)
+        i += 1
+    if neg:
+        out[0] = (-_XP_I64_MAX - 1) if acc == _XP_U64_I64_MIN_ABS else -(<int64_t>acc)
+    else:
+        out[0] = <int64_t>acc
+    return 1
+
+
+cdef inline int _xp_parse_device_ordinal(
+    const unsigned char* s, size_t n, int64_t* out
+) noexcept nogil:
+    """Matches ``/device:(?:[A-Za-z]+):(\\d+)``."""
+    cdef size_t i, j, dstart
+    cdef unsigned char c
+    if n < 11:
+        return 0
+    for i in range(n - 10):
+        if s[i] == 47 and memcmp(s + i, b"/device:", 8) == 0:
+            j = i + 8
+            while j < n and (
+                (65 <= s[j] <= 90) or (97 <= s[j] <= 122)
+            ):
+                j += 1
+            if j == i + 8 or j >= n or s[j] != 58:
+                continue
+            j += 1
+            dstart = j
+            while j < n and (48 <= s[j] <= 57):
+                j += 1
+            if j > dstart:
+                return _xp_parse_nonneg(s + dstart, j - dstart, out)
+    return 0
+
+
+cdef struct _StatMetaEntry:
+    uint8_t used
+    int64_t key
+    int8_t sk_kind
+    size_t name_off
+    size_t name_len
+
+
+cdef struct _StatMetaMap:
+    _StatMetaEntry* entries
+    size_t cap
+    size_t count
+
+
+cdef int _sm_init(_StatMetaMap* m, size_t cap) noexcept nogil:
+    m.entries = <_StatMetaEntry*>calloc(cap, sizeof(_StatMetaEntry))
+    m.cap = cap
+    m.count = 0
+    return 0 if m.entries != NULL else -1
+
+
+cdef void _sm_free(_StatMetaMap* m) noexcept nogil:
+    if m.entries != NULL:
+        free(m.entries)
+        m.entries = NULL
+
+
+cdef int _sm_put(
+    _StatMetaMap* m, int64_t key, int8_t sk_kind, size_t off, size_t nlen
+) noexcept nogil:
+    cdef size_t mask, slot, ncap, i
+    cdef uint64_t h
+    cdef _StatMetaEntry* ne
+    if (m.count + 1) * 10 >= m.cap * 7:
+        ncap = m.cap * 2
+        ne = <_StatMetaEntry*>calloc(ncap, sizeof(_StatMetaEntry))
+        if ne == NULL:
+            return -1
+        mask = ncap - 1
+        for i in range(m.cap):
+            if m.entries[i].used:
+                h = (<uint64_t>m.entries[i].key) * <uint64_t>11400714819323198485
+                slot = <size_t>((h ^ (h >> 32)) & mask)
+                while ne[slot].used:
+                    slot = (slot + 1) & mask
+                ne[slot] = m.entries[i]
+        free(m.entries)
+        m.entries = ne
+        m.cap = ncap
+    mask = m.cap - 1
+    h = (<uint64_t>key) * <uint64_t>11400714819323198485
+    slot = <size_t>((h ^ (h >> 32)) & mask)
+    while m.entries[slot].used and m.entries[slot].key != key:
+        slot = (slot + 1) & mask
+    if not m.entries[slot].used:
+        m.count += 1
+    m.entries[slot].used = 1
+    m.entries[slot].key = key
+    m.entries[slot].sk_kind = sk_kind
+    m.entries[slot].name_off = off
+    m.entries[slot].name_len = nlen
+    return 0
+
+
+cdef inline _StatMetaEntry* _sm_get(_StatMetaMap* m, int64_t key) noexcept nogil:
+    cdef size_t mask = m.cap - 1
+    cdef uint64_t h = (<uint64_t>key) * <uint64_t>11400714819323198485
+    cdef size_t slot = <size_t>((h ^ (h >> 32)) & mask)
+    while m.entries[slot].used:
+        if m.entries[slot].key == key:
+            return &m.entries[slot]
+        slot = (slot + 1) & mask
+    return NULL
+
+
+cdef struct _EvMetaEntry:
+    uint8_t used
+    int64_t key
+    size_t name_off
+    size_t name_len
+    size_t disp_off
+    size_t disp_len
+    size_t msg_start
+    size_t msg_end
+    uint8_t has_stats
+
+
+cdef struct _EvMetaMap:
+    _EvMetaEntry* entries
+    size_t cap
+    size_t count
+
+
+cdef int _em_init(_EvMetaMap* m, size_t cap) noexcept nogil:
+    m.entries = <_EvMetaEntry*>calloc(cap, sizeof(_EvMetaEntry))
+    m.cap = cap
+    m.count = 0
+    return 0 if m.entries != NULL else -1
+
+
+cdef void _em_free(_EvMetaMap* m) noexcept nogil:
+    if m.entries != NULL:
+        free(m.entries)
+        m.entries = NULL
+
+
+cdef int _em_put(_EvMetaMap* m, _EvMetaEntry entry) noexcept nogil:
+    cdef size_t mask, slot, ncap, i
+    cdef uint64_t h
+    cdef _EvMetaEntry* ne
+    if (m.count + 1) * 10 >= m.cap * 7:
+        ncap = m.cap * 2
+        ne = <_EvMetaEntry*>calloc(ncap, sizeof(_EvMetaEntry))
+        if ne == NULL:
+            return -1
+        mask = ncap - 1
+        for i in range(m.cap):
+            if m.entries[i].used:
+                h = (<uint64_t>m.entries[i].key) * <uint64_t>11400714819323198485
+                slot = <size_t>((h ^ (h >> 32)) & mask)
+                while ne[slot].used:
+                    slot = (slot + 1) & mask
+                ne[slot] = m.entries[i]
+        free(m.entries)
+        m.entries = ne
+        m.cap = ncap
+    mask = m.cap - 1
+    h = (<uint64_t>entry.key) * <uint64_t>11400714819323198485
+    slot = <size_t>((h ^ (h >> 32)) & mask)
+    while m.entries[slot].used and m.entries[slot].key != entry.key:
+        slot = (slot + 1) & mask
+    if not m.entries[slot].used:
+        m.count += 1
+    entry.used = 1
+    m.entries[slot] = entry
+    return 0
+
+
+cdef inline _EvMetaEntry* _em_get(_EvMetaMap* m, int64_t key) noexcept nogil:
+    cdef size_t mask = m.cap - 1
+    cdef uint64_t h = (<uint64_t>key) * <uint64_t>11400714819323198485
+    cdef size_t slot = <size_t>((h ^ (h >> 32)) & mask)
+    while m.entries[slot].used:
+        if m.entries[slot].key == key:
+            return &m.entries[slot]
+        slot = (slot + 1) & mask
+    return NULL
+
+
+cdef struct _LineSpan:
+    size_t start
+    size_t end
+    int64_t line_id
+    int64_t ts_ns
+    size_t eff_off
+    size_t eff_len
+
+
+cdef struct _XpEvAcc:
+    uint8_t has_step_num
+    uint8_t has_hlo_op
+    int64_t step_num
+    int64_t corr_id
+    int64_t dev_ord
+    int32_t arg_name
+    int32_t tf_op
+    int32_t hlo_op
+    int32_t hlo_module
+    int32_t module
+    int32_t memcpy_det
+    int32_t memset_det
+
+
+cdef int _apply_xstat_nogil(
+    const unsigned char* data,
+    size_t start,
+    size_t end,
+    _StatMetaMap* sm,
+    _XpStrPool* sp,
+    int32_t empty_code,
+    _XpEvAcc* acc,
+) noexcept nogil:
+    cdef size_t pos = start
+    cdef uint64_t tag = 0, v = 0, u64_val = 0
+    cdef uint32_t field_num, wire
+    cdef int64_t meta_id = 0, i64_val = 0, iv = 0
+    cdef double dbl_val = 0.0
+    cdef uint64_t raw64
+    cdef const unsigned char* s_ptr = NULL
+    cdef size_t s_len = 0
+    cdef int8_t kind = 0
+    cdef _StatMetaEntry* sme
+    cdef _StatMetaEntry* ref_e
+    cdef int8_t sk
+    cdef int32_t scode
+    cdef char fbuf[64]
+    cdef int flen
+
+    while pos < end:
+        if not _read_varint(data, end, &pos, &tag):
+            return -1
+        field_num = <uint32_t>(tag >> 3)
+        wire = <uint32_t>(tag & 7)
+        if field_num == 0:
+            return -1
+        if field_num == 1 and wire == 0:
+            if not _read_varint(data, end, &pos, &v):
+                return -1
+            meta_id = <int64_t>v
+        elif field_num == 2 and wire == 1:
+            if end - pos < 8:
+                return -1
+            raw64 = _read_le64(data + pos)
+            memcpy(&dbl_val, &raw64, 8)
+            pos += 8
+            kind = 1
+        elif field_num == 3 and wire == 0:
+            if not _read_varint(data, end, &pos, &v):
+                return -1
+            u64_val = v
+            kind = 2
+        elif field_num == 4 and wire == 0:
+            if not _read_varint(data, end, &pos, &v):
+                return -1
+            i64_val = <int64_t>v
+            kind = 3
+        elif (field_num == 5 or field_num == 6) and wire == 2:
+            if not _read_varint(data, end, &pos, &v) or v > <uint64_t>(end - pos):
+                return -1
+            s_ptr = data + pos
+            s_len = <size_t>v
+            pos += <size_t>v
+            kind = 4 if field_num == 5 else 5
+        elif field_num == 7 and wire == 0:
+            if not _read_varint(data, end, &pos, &v):
+                return -1
+            u64_val = v
+            kind = 6
+        else:
+            if not _skip_field(data, end, &pos, wire):
+                return -1
+
+    sme = _sm_get(sm, meta_id)
+    if sme == NULL or sme.sk_kind == _SK_NONE:
+        return 0
+    sk = sme.sk_kind
+
+    if sk == _SK_STEP:
+        if kind == 3:
+            acc.has_step_num = 1; acc.step_num = i64_val
+        elif kind == 2:
+            if u64_val <= _XP_U64_I64_MAX:
+                acc.has_step_num = 1; acc.step_num = <int64_t>u64_val
+        elif kind == 4 or kind == 5:
+            if _xp_parse_signed(s_ptr, s_len, &iv):
+                acc.has_step_num = 1; acc.step_num = iv
+        elif kind == 6:
+            ref_e = _sm_get(sm, <int64_t>u64_val)
+            if ref_e != NULL and _xp_parse_signed(
+                data + ref_e.name_off, ref_e.name_len, &iv
+            ):
+                acc.has_step_num = 1; acc.step_num = iv
+        return 0
+
+    if sk == _SK_CORR or sk == _SK_DEV_ORD:
+        if kind == 3:
+            if i64_val >= 0:
+                if sk == _SK_CORR: acc.corr_id = i64_val
+                else: acc.dev_ord = i64_val
+        elif kind == 2:
+            if u64_val <= _XP_U64_I64_MAX:
+                if sk == _SK_CORR: acc.corr_id = <int64_t>u64_val
+                else: acc.dev_ord = <int64_t>u64_val
+        elif kind == 4 or kind == 5:
+            if _xp_parse_nonneg(s_ptr, s_len, &iv):
+                if sk == _SK_CORR: acc.corr_id = iv
+                else: acc.dev_ord = iv
+        elif kind == 6:
+            ref_e = _sm_get(sm, <int64_t>u64_val)
+            if ref_e != NULL and _xp_parse_nonneg(
+                data + ref_e.name_off, ref_e.name_len, &iv
+            ):
+                if sk == _SK_CORR: acc.corr_id = iv
+                else: acc.dev_ord = iv
+        return 0
+
+    # String-valued stat.
+    if kind == 4 or kind == 5:
+        scode = _xsp_intern(sp, s_ptr, s_len) if s_len > 0 else empty_code
+    elif kind == 6:
+        ref_e = _sm_get(sm, <int64_t>u64_val)
+        if ref_e != NULL and ref_e.name_len > 0:
+            scode = _xsp_intern(sp, data + ref_e.name_off, ref_e.name_len)
+        else:
+            scode = empty_code
+    elif kind == 2:
+        if u64_val == 0:
+            scode = empty_code
+        else:
+            flen = snprintf(fbuf, 64, "%llu", <unsigned long long>u64_val)
+            scode = _xsp_intern(sp, <const uint8_t*>fbuf, <size_t>flen)
+    elif kind == 3:
+        if i64_val == 0:
+            scode = empty_code
+        else:
+            flen = snprintf(fbuf, 64, "%lld", <long long>i64_val)
+            scode = _xsp_intern(sp, <const uint8_t*>fbuf, <size_t>flen)
+    elif kind == 1:
+        if dbl_val == 0.0:
+            scode = empty_code
+        else:
+            flen = snprintf(fbuf, 64, "%.17g", dbl_val)
+            scode = _xsp_intern(sp, <const uint8_t*>fbuf, <size_t>flen)
+    else:
+        scode = empty_code
+    if scode < 0:
+        return -2
+
+    if sk == _SK_HLO_OP:
+        acc.has_hlo_op = 1; acc.hlo_op = scode
+    elif sk == _SK_HLO_MOD:
+        acc.hlo_module = scode
+    elif sk == _SK_MOD:
+        acc.module = scode
+    elif sk == _SK_NAME:
+        acc.arg_name = scode
+    elif sk == _SK_TF_OP:
+        acc.tf_op = scode
+    elif sk == _SK_MEMCPY:
+        acc.memcpy_det = scode
+    elif sk == _SK_MEMSET:
+        acc.memset_det = scode
+    return 0
+
+
+def parse_xplane_fast(const unsigned char[::1] payload):
+    """Decodes one XPlane protobuf directly into flat NumPy columns in ``nogil`` C."""
+    cdef size_t size = <size_t>payload.shape[0]
+    if size == 0:
+        return None
+    cdef const unsigned char* data = &payload[0]
+    cdef _StatMetaMap sm
+    cdef _EvMetaMap em
+    cdef _XpStrPool sp
+    cdef _LineSpan* lines = NULL
+    cdef size_t n_lines = 0, lines_cap = 0
+
+    cdef _XpI64Vec s_id, s_start, s_end
+    cdef _XpI32Vec ex_mod
+    cdef _XpI64Vec ex_start, ex_end
+    cdef _XpI32Vec rc_name
+    cdef _XpI64Vec rc_start, rc_end, rc_thread, rc_corr
+    cdef _XpI32Vec op_name, op_arg_name, op_tf_op, op_hlo_op, op_mod, op_det
+    cdef _XpI64Vec op_start, op_end, op_stream, op_dev, op_corr
+
+    cdef size_t pos = 0, epos, eend, spos, send, lpos, lend, mpos, mend
+    cdef uint64_t tag = 0, v = 0, etag = 0, ev_len = 0, stag = 0, sv = 0
+    cdef uint32_t field_num, wire, ef, ew, sf, sw
+    cdef const unsigned char* plane_ptr = NULL
+    cdef size_t plane_len = 0
+    cdef int64_t map_key, dev_ord = 0, line_id, ts_ns, meta_id, offset_ps, dur_ps
+    cdef int64_t start_ns, dur_ns, end_ns, stream_val
+    cdef bint is_device = False, has_stream_prefix = False, has_xla_ops = False
+    cdef bint is_occ
+    cdef int line_mode = 0  # 0=all, 1="Stream #", 2="XLA Ops"
+    cdef _LineSpan* n_lines_ptr
+    cdef _LineSpan* ls
+    cdef _EvMetaEntry eme
+    cdef _EvMetaEntry* em_hit
+    cdef _XpEvAcc acc
+    cdef size_t name_off, name_len, disp_off, disp_len, li
+    cdef int32_t empty_code = 0, ename_code, mod_code, det_code
+    cdef const unsigned char* ename_ptr
+    cdef size_t ename_len
+    cdef int err = 0  # 0=ok, 1=invalid proto, 2=oom
+    cdef int rc
+    cdef list str_list
+    cdef int32_t si
+
+    sm.entries = NULL; em.entries = NULL
+    sp.off = NULL; sp.slen = NULL; sp.hashes = NULL; sp.table = NULL; sp.arena.data = NULL
+    s_id.data = NULL; s_id.length = 0; s_id.cap = 0
+    s_start.data = NULL; s_start.length = 0; s_start.cap = 0
+    s_end.data = NULL; s_end.length = 0; s_end.cap = 0
+    ex_mod.data = NULL; ex_mod.length = 0; ex_mod.cap = 0
+    ex_start.data = NULL; ex_start.length = 0; ex_start.cap = 0
+    ex_end.data = NULL; ex_end.length = 0; ex_end.cap = 0
+    rc_name.data = NULL; rc_name.length = 0; rc_name.cap = 0
+    rc_start.data = NULL; rc_start.length = 0; rc_start.cap = 0
+    rc_end.data = NULL; rc_end.length = 0; rc_end.cap = 0
+    rc_thread.data = NULL; rc_thread.length = 0; rc_thread.cap = 0
+    rc_corr.data = NULL; rc_corr.length = 0; rc_corr.cap = 0
+    op_name.data = NULL; op_name.length = 0; op_name.cap = 0
+    op_arg_name.data = NULL; op_arg_name.length = 0; op_arg_name.cap = 0
+    op_tf_op.data = NULL; op_tf_op.length = 0; op_tf_op.cap = 0
+    op_hlo_op.data = NULL; op_hlo_op.length = 0; op_hlo_op.cap = 0
+    op_mod.data = NULL; op_mod.length = 0; op_mod.cap = 0
+    op_det.data = NULL; op_det.length = 0; op_det.cap = 0
+    op_start.data = NULL; op_start.length = 0; op_start.cap = 0
+    op_end.data = NULL; op_end.length = 0; op_end.cap = 0
+    op_stream.data = NULL; op_stream.length = 0; op_stream.cap = 0
+    op_dev.data = NULL; op_dev.length = 0; op_dev.cap = 0
+    op_corr.data = NULL; op_corr.length = 0; op_corr.cap = 0
+
+    try:
+        with nogil:
+            if _sm_init(&sm, 128) != 0 or _em_init(&em, 256) != 0 or _xsp_init(&sp, 256) != 0:
+                err = 2
+            else:
+                empty_code = _xsp_intern(&sp, NULL, 0)
+                if empty_code < 0:
+                    err = 2
+
+            # Pass 1: parse top-level XPlane, metadata maps, and line headers.
+            while err == 0 and pos < size:
+                if not _read_varint(data, size, &pos, &tag):
+                    err = 1; break
+                field_num = <uint32_t>(tag >> 3)
+                wire = <uint32_t>(tag & 7)
+                if field_num == 0:
+                    err = 1; break
+                if field_num == 2 and wire == 2:
+                    if not _read_varint(data, size, &pos, &v) or v > <uint64_t>(size - pos):
+                        err = 1; break
+                    plane_ptr = data + pos
+                    plane_len = <size_t>v
+                    pos += <size_t>v
+                elif field_num == 3 and wire == 2:
+                    if not _read_varint(data, size, &pos, &v) or v > <uint64_t>(size - pos):
+                        err = 1; break
+                    lpos = pos
+                    lend = pos + <size_t>v
+                    pos = lend
+                    line_id = 0; ts_ns = 0
+                    name_off = 0; name_len = 0; disp_off = 0; disp_len = 0
+                    while lpos < lend:
+                        if not _read_varint(data, lend, &lpos, &etag):
+                            err = 1; break
+                        ef = <uint32_t>(etag >> 3)
+                        ew = <uint32_t>(etag & 7)
+                        if ef == 0:
+                            err = 1; break
+                        if ef == 1 and ew == 0:
+                            if not _read_varint(data, lend, &lpos, &ev_len):
+                                err = 1; break
+                            line_id = <int64_t>ev_len
+                        elif ef == 2 and ew == 2:
+                            if not _read_varint(data, lend, &lpos, &ev_len) or ev_len > <uint64_t>(lend - lpos):
+                                err = 1; break
+                            name_off = lpos; name_len = <size_t>ev_len
+                            lpos += <size_t>ev_len
+                        elif ef == 3 and ew == 0:
+                            if not _read_varint(data, lend, &lpos, &ev_len):
+                                err = 1; break
+                            ts_ns = <int64_t>ev_len
+                        elif ef == 11 and ew == 2:
+                            if not _read_varint(data, lend, &lpos, &ev_len) or ev_len > <uint64_t>(lend - lpos):
+                                err = 1; break
+                            disp_off = lpos; disp_len = <size_t>ev_len
+                            lpos += <size_t>ev_len
+                        else:
+                            if not _skip_field(data, lend, &lpos, ew):
+                                err = 1; break
+                    if err != 0:
+                        break
+                    if n_lines >= lines_cap:
+                        lines_cap = lines_cap * 2 if lines_cap >= 16 else 32
+                        n_lines_ptr = <_LineSpan*>realloc(lines, lines_cap * sizeof(_LineSpan))
+                        if n_lines_ptr == NULL:
+                            err = 2; break
+                        lines = n_lines_ptr
+                    ls = &lines[n_lines]
+                    ls.start = lend - <size_t>v
+                    ls.end = lend
+                    ls.line_id = line_id
+                    ls.ts_ns = ts_ns
+                    if disp_len > 0:
+                        ls.eff_off = disp_off; ls.eff_len = disp_len
+                    else:
+                        ls.eff_off = name_off; ls.eff_len = name_len
+                    n_lines += 1
+                elif field_num == 4 and wire == 2:  # event_metadata map entry
+                    if not _read_varint(data, size, &pos, &v) or v > <uint64_t>(size - pos):
+                        err = 1; break
+                    epos = pos; eend = pos + <size_t>v; pos = eend
+                    map_key = 0
+                    eme.name_off = 0; eme.name_len = 0
+                    eme.disp_off = 0; eme.disp_len = 0
+                    eme.msg_start = 0; eme.msg_end = 0; eme.has_stats = 0
+                    while epos < eend:
+                        if not _read_varint(data, eend, &epos, &etag):
+                            err = 1; break
+                        ef = <uint32_t>(etag >> 3)
+                        ew = <uint32_t>(etag & 7)
+                        if ef == 0:
+                            err = 1; break
+                        if ef == 1 and ew == 0:
+                            if not _read_varint(data, eend, &epos, &ev_len):
+                                err = 1; break
+                            map_key = <int64_t>ev_len
+                        elif ef == 2 and ew == 2:
+                            if not _read_varint(data, eend, &epos, &ev_len) or ev_len > <uint64_t>(eend - epos):
+                                err = 1; break
+                            mpos = epos; mend = epos + <size_t>ev_len; epos = mend
+                            eme.msg_start = mpos; eme.msg_end = mend
+                            eme.name_off = 0; eme.name_len = 0
+                            eme.disp_off = 0; eme.disp_len = 0
+                            eme.has_stats = 0
+                            while mpos < mend:
+                                if not _read_varint(data, mend, &mpos, &stag):
+                                    err = 1; break
+                                sf = <uint32_t>(stag >> 3)
+                                sw = <uint32_t>(stag & 7)
+                                if sf == 0:
+                                    err = 1; break
+                                if sf == 2 and sw == 2:
+                                    if not _read_varint(data, mend, &mpos, &sv) or sv > <uint64_t>(mend - mpos):
+                                        err = 1; break
+                                    eme.name_off = mpos; eme.name_len = <size_t>sv
+                                    mpos += <size_t>sv
+                                elif sf == 3 and sw == 2:
+                                    if not _read_varint(data, mend, &mpos, &sv) or sv > <uint64_t>(mend - mpos):
+                                        err = 1; break
+                                    eme.disp_off = mpos; eme.disp_len = <size_t>sv
+                                    mpos += <size_t>sv
+                                elif sf == 5 and sw == 2:
+                                    if not _read_varint(data, mend, &mpos, &sv) or sv > <uint64_t>(mend - mpos):
+                                        err = 1; break
+                                    eme.has_stats = 1
+                                    mpos += <size_t>sv
+                                else:
+                                    if not _skip_field(data, mend, &mpos, sw):
+                                        err = 1; break
+                            if err != 0:
+                                break
+                        else:
+                            if not _skip_field(data, eend, &epos, ew):
+                                err = 1; break
+                    if err != 0:
+                        break
+                    eme.key = map_key
+                    if _em_put(&em, eme) != 0:
+                        err = 2; break
+                elif field_num == 5 and wire == 2:  # stat_metadata map entry
+                    if not _read_varint(data, size, &pos, &v) or v > <uint64_t>(size - pos):
+                        err = 1; break
+                    epos = pos; eend = pos + <size_t>v; pos = eend
+                    map_key = 0
+                    name_off = 0; name_len = 0
+                    while epos < eend:
+                        if not _read_varint(data, eend, &epos, &etag):
+                            err = 1; break
+                        ef = <uint32_t>(etag >> 3)
+                        ew = <uint32_t>(etag & 7)
+                        if ef == 0:
+                            err = 1; break
+                        if ef == 1 and ew == 0:
+                            if not _read_varint(data, eend, &epos, &ev_len):
+                                err = 1; break
+                            map_key = <int64_t>ev_len
+                        elif ef == 2 and ew == 2:
+                            if not _read_varint(data, eend, &epos, &ev_len) or ev_len > <uint64_t>(eend - epos):
+                                err = 1; break
+                            mpos = epos; mend = epos + <size_t>ev_len; epos = mend
+                            name_off = 0; name_len = 0
+                            while mpos < mend:
+                                if not _read_varint(data, mend, &mpos, &stag):
+                                    err = 1; break
+                                sf = <uint32_t>(stag >> 3)
+                                sw = <uint32_t>(stag & 7)
+                                if sf == 0:
+                                    err = 1; break
+                                if sf == 2 and sw == 2:
+                                    if not _read_varint(data, mend, &mpos, &sv) or sv > <uint64_t>(mend - mpos):
+                                        err = 1; break
+                                    name_off = mpos; name_len = <size_t>sv
+                                    mpos += <size_t>sv
+                                else:
+                                    if not _skip_field(data, mend, &mpos, sw):
+                                        err = 1; break
+                            if err != 0:
+                                break
+                        else:
+                            if not _skip_field(data, eend, &epos, ew):
+                                err = 1; break
+                    if err != 0:
+                        break
+                    if _sm_put(
+                        &sm,
+                        map_key,
+                        _classify_stat_key(data + name_off, name_len),
+                        name_off,
+                        name_len,
+                    ) != 0:
+                        err = 2; break
+                else:
+                    if not _skip_field(data, size, &pos, wire):
+                        err = 1; break
+
+            # Pass 2: decode events on allowed lines into flat C columns.
+            if err == 0 and n_lines > 0:
+                if plane_ptr != NULL and _xp_parse_device_ordinal(plane_ptr, plane_len, &dev_ord):
+                    is_device = True
+                    for li in range(n_lines):
+                        ls = &lines[li]
+                        if ls.eff_len >= 8 and memcmp(data + ls.eff_off, b"Stream #", 8) == 0:
+                            has_stream_prefix = True
+                            break
+                        if ls.eff_len == 7 and memcmp(data + ls.eff_off, b"XLA Ops", 7) == 0:
+                            has_xla_ops = True
+                    if has_stream_prefix:
+                        line_mode = 1
+                    elif has_xla_ops:
+                        line_mode = 2
+
+                for li in range(n_lines):
+                    if err != 0:
+                        break
+                    ls = &lines[li]
+                    if is_device:
+                        if line_mode == 1:
+                            if ls.eff_len < 8 or memcmp(data + ls.eff_off, b"Stream #", 8) != 0:
+                                continue
+                        elif line_mode == 2:
+                            if ls.eff_len < 7 or memcmp(data + ls.eff_off, b"XLA Ops", 7) != 0:
+                                continue
+                    stream_val = <int64_t>((<uint64_t>ls.line_id) & <uint64_t>0x7FFFFFFF)
+                    lpos = ls.start
+                    lend = ls.end
+                    while lpos < lend:
+                        if not _read_varint(data, lend, &lpos, &tag):
+                            err = 1; break
+                        field_num = <uint32_t>(tag >> 3)
+                        wire = <uint32_t>(tag & 7)
+                        if field_num == 4 and wire == 2:  # XEvent
+                            if not _read_varint(data, lend, &lpos, &v) or v > <uint64_t>(lend - lpos):
+                                err = 1; break
+                            epos = lpos; eend = lpos + <size_t>v; lpos = eend
+                            meta_id = 0; offset_ps = 0; dur_ps = 0; is_occ = False
+                            acc.has_step_num = 0; acc.has_hlo_op = 0
+                            acc.step_num = 0; acc.corr_id = -1; acc.dev_ord = 0
+                            acc.arg_name = empty_code; acc.tf_op = empty_code
+                            acc.hlo_op = empty_code; acc.hlo_module = empty_code
+                            acc.module = empty_code; acc.memcpy_det = empty_code
+                            acc.memset_det = empty_code
+                            # First scan XEvent fields for metadata_id/offset/dur/occ
+                            spos = epos
+                            while spos < eend:
+                                if not _read_varint(data, eend, &spos, &etag):
+                                    err = 1; break
+                                ef = <uint32_t>(etag >> 3)
+                                ew = <uint32_t>(etag & 7)
+                                if ef == 0:
+                                    err = 1; break
+                                if ef == 1 and ew == 0:
+                                    if not _read_varint(data, eend, &spos, &ev_len):
+                                        err = 1; break
+                                    meta_id = <int64_t>ev_len
+                                elif ef == 2 and ew == 0:
+                                    if not _read_varint(data, eend, &spos, &ev_len):
+                                        err = 1; break
+                                    offset_ps = <int64_t>ev_len
+                                    is_occ = False
+                                elif ef == 3 and ew == 0:
+                                    if not _read_varint(data, eend, &spos, &ev_len):
+                                        err = 1; break
+                                    dur_ps = <int64_t>ev_len
+                                elif ef == 5 and ew == 0:
+                                    if not _read_varint(data, eend, &spos, &ev_len):
+                                        err = 1; break
+                                    is_occ = True
+                                else:
+                                    if not _skip_field(data, eend, &spos, ew):
+                                        err = 1; break
+                            if err != 0:
+                                break
+                            dur_ns = _ps_to_ns(dur_ps)
+                            if is_occ or dur_ns <= 0:
+                                continue
+                            start_ns = ls.ts_ns + _ps_to_ns(offset_ps)
+                            end_ns = start_ns + dur_ns
+
+                            em_hit = _em_get(&em, meta_id)
+                            if em_hit != NULL and em_hit.has_stats:
+                                mpos = em_hit.msg_start; mend = em_hit.msg_end
+                                while mpos < mend:
+                                    if not _read_varint(data, mend, &mpos, &stag):
+                                        err = 1; break
+                                    sf = <uint32_t>(stag >> 3)
+                                    sw = <uint32_t>(stag & 7)
+                                    if sf == 5 and sw == 2:
+                                        if not _read_varint(data, mend, &mpos, &sv) or sv > <uint64_t>(mend - mpos):
+                                            err = 1; break
+                                        rc = _apply_xstat_nogil(
+                                            data, mpos, mpos + <size_t>sv, &sm, &sp, empty_code, &acc
+                                        )
+                                        mpos += <size_t>sv
+                                        if rc != 0:
+                                            err = 2 if rc == -2 else 1; break
+                                    else:
+                                        if not _skip_field(data, mend, &mpos, sw):
+                                            err = 1; break
+                                if err != 0:
+                                    break
+
+                            # Apply XEvent's own stats (field 4).
+                            spos = epos
+                            while spos < eend:
+                                if not _read_varint(data, eend, &spos, &etag):
+                                    err = 1; break
+                                ef = <uint32_t>(etag >> 3)
+                                ew = <uint32_t>(etag & 7)
+                                if ef == 4 and ew == 2:
+                                    if not _read_varint(data, eend, &spos, &ev_len) or ev_len > <uint64_t>(eend - spos):
+                                        err = 1; break
+                                    rc = _apply_xstat_nogil(
+                                        data, spos, spos + <size_t>ev_len, &sm, &sp, empty_code, &acc
+                                    )
+                                    spos += <size_t>ev_len
+                                    if rc != 0:
+                                        err = 2 if rc == -2 else 1; break
+                                else:
+                                    if not _skip_field(data, eend, &spos, ew):
+                                        err = 1; break
+                            if err != 0:
+                                break
+
+                            if acc.has_step_num and not is_device:
+                                if (
+                                    _xi64_push(&s_id, acc.step_num) != 0
+                                    or _xi64_push(&s_start, start_ns) != 0
+                                    or _xi64_push(&s_end, end_ns) != 0
+                                ):
+                                    err = 2; break
+                                continue
+
+                            if em_hit != NULL:
+                                if em_hit.disp_len > 0:
+                                    ename_ptr = data + em_hit.disp_off
+                                    ename_len = em_hit.disp_len
+                                else:
+                                    ename_ptr = data + em_hit.name_off
+                                    ename_len = em_hit.name_len
+                            else:
+                                ename_ptr = NULL; ename_len = 0
+
+                            if (
+                                not is_device
+                                and acc.arg_name != empty_code
+                                and ename_len >= 37
+                                and memcmp(ename_ptr, b"CommonPjRtLoadedExecutable::Execute (", 37) == 0
+                            ):
+                                if (
+                                    _xi32_push(&ex_mod, acc.arg_name) != 0
+                                    or _xi64_push(&ex_start, start_ns) != 0
+                                    or _xi64_push(&ex_end, end_ns) != 0
+                                ):
+                                    err = 2; break
+
+                            if not is_device and not acc.has_hlo_op:
+                                if acc.corr_id >= 0:
+                                    ename_code = _xsp_intern(&sp, ename_ptr, ename_len) if ename_len > 0 else empty_code
+                                    if (
+                                        ename_code < 0
+                                        or _xi32_push(&rc_name, ename_code) != 0
+                                        or _xi64_push(&rc_start, start_ns) != 0
+                                        or _xi64_push(&rc_end, end_ns) != 0
+                                        or _xi64_push(&rc_thread, ls.line_id) != 0
+                                        or _xi64_push(&rc_corr, acc.corr_id) != 0
+                                    ):
+                                        err = 2; break
+                                continue
+
+                            ename_code = _xsp_intern(&sp, ename_ptr, ename_len) if ename_len > 0 else empty_code
+                            mod_code = acc.hlo_module if acc.hlo_module != empty_code else acc.module
+                            det_code = acc.memcpy_det if acc.memcpy_det != empty_code else acc.memset_det
+                            if (
+                                ename_code < 0
+                                or _xi32_push(&op_name, ename_code) != 0
+                                or _xi32_push(&op_arg_name, acc.arg_name) != 0
+                                or _xi32_push(&op_tf_op, acc.tf_op) != 0
+                                or _xi32_push(&op_hlo_op, acc.hlo_op) != 0
+                                or _xi32_push(&op_mod, mod_code) != 0
+                                or _xi32_push(&op_det, det_code) != 0
+                                or _xi64_push(&op_start, start_ns) != 0
+                                or _xi64_push(&op_end, end_ns) != 0
+                                or _xi64_push(&op_stream, stream_val) != 0
+                                or _xi64_push(&op_dev, dev_ord if is_device else acc.dev_ord) != 0
+                                or _xi64_push(&op_corr, acc.corr_id) != 0
+                            ):
+                                err = 2; break
+                        else:
+                            if not _skip_field(data, lend, &lpos, wire):
+                                err = 1; break
+
+        if err == 2:
+            raise MemoryError()
+        if err == 1:
+            raise ValueError("invalid XPlane protobuf")
+
+        str_list = []
+        for si in range(sp.count):
+            str_list.append(_decode_utf8(sp.arena.data + sp.off[si], sp.slen[si]))
+
+        return {
+            "strings": str_list,
+            "s_id": _xi64_np(&s_id),
+            "s_start": _xi64_np(&s_start),
+            "s_end": _xi64_np(&s_end),
+            "ex_mod": _xi32_np(&ex_mod),
+            "ex_start": _xi64_np(&ex_start),
+            "ex_end": _xi64_np(&ex_end),
+            "rc_name": _xi32_np(&rc_name),
+            "rc_start": _xi64_np(&rc_start),
+            "rc_end": _xi64_np(&rc_end),
+            "rc_thread": _xi64_np(&rc_thread),
+            "rc_corr": _xi64_np(&rc_corr),
+            "op_name": _xi32_np(&op_name),
+            "op_arg_name": _xi32_np(&op_arg_name),
+            "op_tf_op": _xi32_np(&op_tf_op),
+            "op_hlo_op": _xi32_np(&op_hlo_op),
+            "op_mod": _xi32_np(&op_mod),
+            "op_det": _xi32_np(&op_det),
+            "op_start": _xi64_np(&op_start),
+            "op_end": _xi64_np(&op_end),
+            "op_stream": _xi64_np(&op_stream),
+            "op_dev": _xi64_np(&op_dev),
+            "op_corr": _xi64_np(&op_corr),
+        }
+    finally:
+        if lines != NULL: free(lines)
+        _sm_free(&sm); _em_free(&em); _xsp_free(&sp)
+        _xi64_free(&s_id); _xi64_free(&s_start); _xi64_free(&s_end)
+        _xi32_free(&ex_mod); _xi64_free(&ex_start); _xi64_free(&ex_end)
+        _xi32_free(&rc_name); _xi64_free(&rc_start); _xi64_free(&rc_end)
+        _xi64_free(&rc_thread); _xi64_free(&rc_corr)
+        _xi32_free(&op_name); _xi32_free(&op_arg_name); _xi32_free(&op_tf_op)
+        _xi32_free(&op_hlo_op); _xi32_free(&op_mod); _xi32_free(&op_det)
+        _xi64_free(&op_start); _xi64_free(&op_end); _xi64_free(&op_stream)
+        _xi64_free(&op_dev); _xi64_free(&op_corr)

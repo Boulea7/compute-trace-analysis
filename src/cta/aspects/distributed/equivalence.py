@@ -169,8 +169,8 @@ def verify_chakra_goal_equivalence(
         plugins.ADAPTERS[chakra_format],
     )
     goal_table_paths = store.get_or_ingest(goal_art, plugins.ADAPTERS["goal"])
-    chakra_nodes = pl.read_parquet(chakra_table_paths["nodes"])
-    goal_nodes = pl.read_parquet(goal_table_paths["nodes"])
+    chakra_nodes = cache.read_table(chakra_table_paths["nodes"])
+    goal_nodes = cache.read_table(goal_table_paths["nodes"])
 
     world_size_chakra = (
         int(chakra_nodes["rank"].n_unique()) if chakra_nodes.height else 0
@@ -298,8 +298,8 @@ class ScheduleEquivalenceAspect(plugins.Aspect):
             compute_mismatch_pct: list[float] = []
             comm_mismatch_pct: list[float] = []
             for table_paths in tables[group.group_id]:
-                chakra_nodes = pl.read_parquet(table_paths["chakra.nodes"])
-                goal_nodes = pl.read_parquet(table_paths["goal.nodes"])
+                chakra_nodes = cache.read_table(table_paths["chakra.nodes"])
+                goal_nodes = cache.read_table(table_paths["goal.nodes"])
                 world_size = max(
                     int(chakra_nodes["rank"].n_unique()),
                     int(goal_nodes["rank"].n_unique()),

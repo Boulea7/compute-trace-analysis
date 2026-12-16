@@ -186,8 +186,89 @@ def op_family_expr(column: str = "name") -> pl.Expr:
     )
 
 
+_OP_FAMILY_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
+    (
+        re.compile(r"nccl.*allreduce|all_reduce|c10d::allreduce_?"),
+        "NCCL_AllReduce",
+    ),
+    (
+        re.compile(r"nccl.*allgather|all_gather|c10d::allgather_?"),
+        "NCCL_AllGather",
+    ),
+    (
+        re.compile(
+            r"nccl.*reducescatter|reduce_scatter|c10d::reduce_scatter_?"
+        ),
+        "NCCL_ReduceScatter",
+    ),
+    (
+        re.compile(r"nccl.*alltoall|all_to_all|c10d::alltoall_?"),
+        "NCCL_AllToAll",
+    ),
+    (re.compile(r"nccl.*broadcast|c10d::broadcast_?"), "NCCL_Broadcast"),
+    (
+        re.compile(
+            r"nccl.*send|nccl.*recv|comm_send|comm_recv|\bsend\b|\brecv\b"
+        ),
+        "Comm_P2P",
+    ),
+    (
+        re.compile(
+            r"flash_?attn|flash_(?:fwd|bwd)|flash::|fmha"
+            r"|scaled_dot_product|sdpa|xformers"
+        ),
+        "FlashAttention",
+    ),
+    (
+        re.compile(
+            r"conv\d*d|convolution|cudnn.*conv|winograd|implicit_convolve"
+            r"|implicit_gemm|fprop|dgrad|wgrad"
+        ),
+        "Convolution",
+    ),
+    (
+        re.compile(
+            r"gemm|gemv|matmul|cublas|cutlass|wgmma|xmma|hmma|imma"
+            r"|\bmma\b|_mma_|\bmm\b|bmm|addmm|linear"
+        ),
+        "GEMM",
+    ),
+    (
+        re.compile(r"layernorm|rmsnorm|batchnorm|groupnorm|bn_(?:fw|bw)|norm"),
+        "Normalization",
+    ),
+    (re.compile(r"softmax"), "Softmax"),
+    (re.compile(r"memcpy.*htod|h2d|hosttodevice"), "Memcpy_H2D"),
+    (re.compile(r"memcpy.*dtoh|d2h|devicetohost"), "Memcpy_D2H"),
+    (re.compile(r"memcpy|d2d|devicetodevice"), "Memcpy_D2D"),
+    (re.compile(r"memset"), "Memset"),
+    (re.compile(r"embed|index_?select|gather"), "Embedding"),
+    (re.compile(r"reduce|triton_red|devicescan|\bscan\b"), "Reduction"),
+    (
+        re.compile(
+            r"relu|gelu|silu|swish|elementwise|vectorized_elementwise"
+            r"|(?:^|[^a-z])(?:add|mul|cast|copy)(?:[^a-z]|$)"
+        ),
+        "Elementwise",
+    ),
+)
+
+
+@functools.lru_cache(maxsize=16384)
+def classify_op_family(name: str) -> str:
+    """Classifies one op name into its coarse op family (cached)."""
+    lowered = name.lower()
+    for pattern, family in _OP_FAMILY_RULES:
+        if pattern.search(lowered) is not None:
+            return family
+    return "Other"
+
+
 def enrich_ops_df(ops: pl.DataFrame, name_column: str = "name") -> pl.DataFrame:
     """Adds demangled name, canonical name and op family columns to ops.
+
+    Classifies only the distinct op names once and maps them back onto the
+    column, avoiding per-row regex scans across millions of kernel rows.
 
     Args:
         ops: Any frame with a string column of raw op or kernel names.
@@ -205,10 +286,14 @@ def enrich_ops_df(ops: pl.DataFrame, name_column: str = "name") -> pl.DataFrame:
             pl.lit("").alias("canonical_name"),
             pl.lit("Other").alias("op_family"),
         )
-    raw_names = ops[name_column].to_list()
-    demangled_by_name = demangle_unique(raw_names)
+    unique_raw = ops[name_column].unique().to_list()
+    demangled_by_name = demangle_unique(unique_raw)
     canonical_by_name = {
         name: normalize_signature(demangled)
+        for name, demangled in demangled_by_name.items()
+    }
+    family_by_name = {
+        name: classify_op_family(demangled)
         for name, demangled in demangled_by_name.items()
     }
     return ops.with_columns(
@@ -218,4 +303,7 @@ def enrich_ops_df(ops: pl.DataFrame, name_column: str = "name") -> pl.DataFrame:
         pl.col(name_column)
         .replace_strict(canonical_by_name, default=pl.col(name_column))
         .alias("canonical_name"),
-    ).with_columns(op_family_expr("demangled_name").alias("op_family"))
+        pl.col(name_column)
+        .replace_strict(family_by_name, default=pl.lit("Other"))
+        .alias("op_family"),
+    )

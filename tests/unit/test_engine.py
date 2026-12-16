@@ -168,8 +168,8 @@ def test_cache_and_pair_comparison(tmp_path: pathlib.Path) -> None:
         baseline_trace_path, candidate_trace_path, cache_dir=cache_dir
     )
     assert _MockAdapter.ingest_calls == 2
-    cached_summary = cached_report.to_pandas("mock_perf")
-    assert cached_summary["candidate"].iloc[0] == pytest.approx(125.0)
+    cached_summary = cached_report.to_polars("mock_perf")
+    assert cached_summary["candidate"][0] == pytest.approx(125.0)
 
     info = cta.inspect_trace(baseline_trace_path, cache_dir=cache_dir)
     assert info["formats"]["mock_trace"]["tables"]["metrics"]["rows"] == 1

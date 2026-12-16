@@ -94,16 +94,6 @@ def analyze_command(
     cache_dir: Annotated[
         pathlib.Path, typer.Option("--cache-dir", help="Cache directory.")
     ] = pathlib.Path(".cta_cache"),
-    accelerator: Annotated[
-        str,
-        typer.Option(
-            "--accelerator",
-            help=(
-                "Where to run: auto, cpu or cuda. A GPU that is missing "
-                "falls back to the CPU."
-            ),
-        ),
-    ] = "auto",
 ) -> None:
     """Analyses one trace, a glob, or a directory holding a run bundle."""
     from cta import api
@@ -122,7 +112,6 @@ def analyze_command(
             devices=output.split_comma_separated_ints(devices),
             cache_dir=cache_dir,
             label=label,
-            accelerator=accelerator,
         )
     except (ValueError, FileNotFoundError, RuntimeError) as exc:
         output.print_error(exc)

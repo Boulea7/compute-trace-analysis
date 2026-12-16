@@ -13,6 +13,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping
 import dataclasses
 import difflib
+import importlib
 from typing import Any, TYPE_CHECKING
 
 from cta import plugins
@@ -124,8 +125,40 @@ GROUPS = (
     "distributed",
     "kernels",
     "edge",
-    "drift",
 )
+
+# Built-in kind name / alias -> module name, so requesting one kind only
+# imports its own module instead of loading every plot module.
+_BUILTIN_KIND_MODULES: dict[str, str] = {
+    "breakdown": "cta.viz.kinds.summary",
+    "scaling": "cta.viz.kinds.summary",
+    "traffic_delta": "cta.viz.kinds.distributed",
+    "heatmap": "cta.viz.kinds.distributed",
+    "traffic": "cta.viz.kinds.distributed",
+    "skew": "cta.viz.kinds.distributed",
+    "critical_path": "cta.viz.kinds.distributed",
+    "cp_summary": "cta.viz.kinds.distributed",
+    "topk": "cta.viz.kinds.kernels",
+    "tornado": "cta.viz.kinds.kernels",
+    "top_k": "cta.viz.kinds.kernels",
+    "hotspots": "cta.viz.kinds.kernels",
+    "timeline": "cta.viz.kinds.timeline",
+    "overlap_timeline": "cta.viz.kinds.timeline",
+    "step_trace": "cta.viz.kinds.steps",
+    "step_compare": "cta.viz.kinds.steps",
+    "network_bandwidth": "cta.viz.kinds.network",
+    "netbw": "cta.viz.kinds.network",
+    "comm_bandwidth": "cta.viz.kinds.network",
+    "network_matrix": "cta.viz.kinds.network",
+    "p2p_matrix": "cta.viz.kinds.network",
+    "comm_matrix": "cta.viz.kinds.network",
+    "memcpy_bandwidth": "cta.viz.kinds.memory",
+    "copy_bandwidth": "cta.viz.kinds.memory",
+    "memcpy": "cta.viz.kinds.memory",
+    "roofline": "cta.viz.kinds.ncu",
+    "stalls": "cta.viz.kinds.ncu",
+    "power_trace": "cta.viz.kinds.telemetry",
+}
 
 # Built-in plot kinds; ``kind_catalog`` sorts them by group and name.
 PLOT_KINDS: plugins.Registry[PlotKind] = plugins.Registry(
@@ -133,24 +166,13 @@ PLOT_KINDS: plugins.Registry[PlotKind] = plugins.Registry(
     tuple(
         f"cta.viz.kinds.{module}"
         for module in (
-            "comparisons",
-            "concurrency",
             "distributed",
-            "distributions",
-            "effects",
-            "facet",
-            "heatmaps",
-            "history",
-            "host_api",
             "kernels",
             "memory",
             "ncu",
             "network",
-            "scopes",
-            "series",
             "steps",
             "summary",
-            "sweeps",
             "telemetry",
             "timeline",
         )
@@ -211,6 +233,9 @@ def register_plot(
 def get_kind(name: str) -> PlotKind:
     """Looks up a plot kind by name or alias, ignoring case.
 
+    Imports only the target built-in plot module when possible, falling back
+    to full registry discovery for plugins or error suggestions.
+
     Args:
         name: Kind name or alias.
 
@@ -221,10 +246,22 @@ def get_kind(name: str) -> PlotKind:
         ValueError: If no kind has that name or alias; the message suggests
             the closest match.
     """
+    key = name.lower()
+    # Fast lazy path: resolve already-registered or known built-in kinds
+    # without importing every plot module.
+    canonical = PLOT_KINDS._aliases.get(key, key)
+    if canonical in PLOT_KINDS._items:
+        return PLOT_KINDS._items[canonical]
+    module_name = _BUILTIN_KIND_MODULES.get(key)
+    if module_name is not None:
+        importlib.import_module(module_name)
+        canonical = PLOT_KINDS._aliases.get(key, key)
+        if canonical in PLOT_KINDS._items:
+            return PLOT_KINDS._items[canonical]
     try:
-        return PLOT_KINDS[name.lower()]
+        return PLOT_KINDS[key]
     except KeyError:
-        hint = PLOT_KINDS.suggest(name.lower())
+        hint = PLOT_KINDS.suggest(key)
         raise ValueError(
             f"Unknown plot kind '{name}'."
             + (f" Did you mean '{hint}'?" if hint else "")

@@ -7,6 +7,8 @@ import math
 import numpy as np
 import polars as pl
 
+from cta.analysis import _stats_math
+
 # Means closer to zero than this count as zero when dividing by them.
 _NEAR_ZERO = 1e-12
 
@@ -28,10 +30,9 @@ def _trial_summary(
     std = float(np.std(samples, ddof=1)) if n > 1 else 0.0
     ci95 = 0.0
     if n > 1:
-        # Lazy: importing scipy.stats costs more than 1 s.
-        from scipy import stats as sp_stats
-
-        ci95 = float(sp_stats.t.ppf(0.975, df=n - 1) * std / math.sqrt(n))
+        ci95 = float(
+            _stats_math.student_t_ppf(0.975, df=n - 1) * std / math.sqrt(n)
+        )
     q25, q50, q75 = np.percentile(samples, [25.0, 50.0, 75.0])
     return (mean, std, ci95, float(q50), float(q75 - q25))
 
@@ -49,8 +50,6 @@ def _hypothesis_stats(
     """
     if len(baseline_values) < 2 or len(candidate_values) < 2:
         return (None, None, None, False)
-    # Lazy: importing scipy.stats costs more than 1 s.
-    from scipy import stats as sp_stats
 
     baseline = np.asarray(baseline_values, dtype=np.float64)
     candidate = np.asarray(candidate_values, dtype=np.float64)
@@ -61,13 +60,8 @@ def _hypothesis_stats(
         p_value = 1.0 if is_same else 0.0
         cohens_d = 0.0 if is_same else float("inf")
         return (p_value, p_value, cohens_d, not is_same)
-    _, welch_p = sp_stats.ttest_ind(candidate, baseline, equal_var=False)
-    try:
-        _, mannwhitney_p = sp_stats.mannwhitneyu(
-            candidate, baseline, alternative="two-sided"
-        )
-    except ValueError:
-        mannwhitney_p = 1.0
+    welch_p = _stats_math.welch_ttest_pvalue(candidate, baseline)
+    mannwhitney_p = _stats_math.mannwhitneyu_pvalue(candidate, baseline)
     pooled_sd = math.sqrt(
         (
             (len(baseline) - 1) * baseline_var

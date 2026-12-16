@@ -1,6 +1,6 @@
-"""Entry points: build the chart of a plot kind or spec, then render it.
+"""Entry points: build the chart of a plot kind, then render it.
 
-Matplotlib renders static PDF, SVG, and PNG files.
+Matplotlib (optional ``[viz]`` extra) renders static PDF, SVG, and PNG files.
 """
 
 from __future__ import annotations
@@ -9,9 +9,9 @@ from collections.abc import Mapping
 import pathlib
 from typing import Any, TYPE_CHECKING
 
+from cta import _optional
 from cta.viz import context
 from cta.viz import registry as viz_registry
-from cta.viz import spec as viz_spec
 
 # Re-exported for backwards compatibility.
 from cta.viz import theme as theme
@@ -21,24 +21,6 @@ if TYPE_CHECKING:
 
     from cta import models
     from cta.viz import ir
-
-
-def default_specs(ctx: context.DataContext) -> list[viz_spec.PlotSpec]:
-    """Returns a spec for every registered kind that needs no user input.
-
-    Leaves out ``history`` unless the context has a history glob.
-
-    Args:
-        ctx: Data the plots draw from.
-
-    Returns:
-        One spec with default options per kind, in catalog order.
-    """
-    return [
-        viz_spec.PlotSpec(kind=kind.name)
-        for kind in viz_registry.kind_catalog()
-        if not (kind.name == "history" and not ctx.history)
-    ]
 
 
 def build_chart(
@@ -86,6 +68,7 @@ def to_matplotlib(
     Returns:
         The figure.
     """
+    _optional.require("matplotlib", extra="viz", purpose="rendering plots")
     from cta.viz.backends import matplotlib as mpl_backend
 
     return mpl_backend.render(
@@ -118,6 +101,7 @@ def render_chart(
     Returns:
         The Matplotlib figure (already closed when it was written to a file).
     """
+    _optional.require("matplotlib", extra="viz", purpose="rendering plots")
     import matplotlib.pyplot as plt
 
     fig = to_matplotlib(chart, options, style)
@@ -155,32 +139,4 @@ def render_plot(
         NotApplicableError: If the kind cannot be drawn for this report.
     """
     chart, resolved = build_chart(context.DataContext(report), kind, options)
-    return render_chart(chart, resolved, path, style=style, dpi=dpi)
-
-
-def render_spec(
-    ctx: context.DataContext,
-    spec: viz_spec.PlotSpec,
-    path: pathlib.Path | None,
-    *,
-    style: str = "paper_single_col",
-    dpi: int = 300,
-) -> figure.Figure:
-    """Renders one declarative plot spec.
-
-    Args:
-        ctx: Data the plot draws from.
-        spec: The plot spec.
-        path: Output file (PDF, SVG, or PNG); None returns the figure only.
-        style: Size preset for Matplotlib output.
-        dpi: Resolution of raster Matplotlib output.
-
-    Returns:
-        The rendered Matplotlib figure (see :func:`render_chart`).
-
-    Raises:
-        ValueError: If the kind or an option is invalid.
-        NotApplicableError: If the kind cannot be drawn from this data.
-    """
-    chart, resolved = build_chart(ctx, spec.kind, spec.options)
     return render_chart(chart, resolved, path, style=style, dpi=dpi)

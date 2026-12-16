@@ -196,3 +196,25 @@ def solve_dag(
         np.ascontiguousarray(edge_src, dtype=np.uint32),
         np.ascontiguousarray(edge_dst, dtype=np.uint32),
     )
+
+
+def timeline_overlap(
+    compute_starts: np.ndarray,
+    compute_ends: np.ndarray,
+    comm_starts: np.ndarray,
+    comm_ends: np.ndarray,
+    *,
+    window_start: int | None = None,
+    window_end: int | None = None,
+) -> tuple[int, int, int, int, int]:
+    """Splits a timeline into ``(window, compute, comm, overlap, idle)`` ns."""
+    return _analysis.timeline_overlap(
+        np.ascontiguousarray(compute_starts, dtype=np.int64),
+        np.ascontiguousarray(compute_ends, dtype=np.int64),
+        np.ascontiguousarray(comm_starts, dtype=np.int64),
+        np.ascontiguousarray(comm_ends, dtype=np.int64),
+        window_start is not None,
+        0 if window_start is None else int(window_start),
+        window_end is not None,
+        0 if window_end is None else int(window_end),
+    )
