@@ -213,6 +213,8 @@ class Aspect(Protocol):
     required_formats: tuple[str, ...]
     any_of_formats: bool
     default_enabled: bool
+    required_tables: tuple[str, ...]
+    any_of_tables: bool
 
     def run(
         self,
@@ -233,11 +235,35 @@ class Aspect(Protocol):
         """
 
 
+class Profiler(Protocol):
+    """Wraps a profiler tool or in-process library and emits CTA tables.
+
+    See :mod:`cta.profiling.base` for the full subprocess, in-process and
+    sidecar lifecycle protocols.
+
+    Attributes:
+        name: Registered name of the profiler.
+        version: Profiler wrapper version.
+        modes: Supported execution modes (``"subprocess"``, ``"inprocess"``,
+            ``"sidecar"``).
+        description: Short one-line description shown in ``cta list``.
+    """
+
+    name: str
+    version: str
+    description: str
+
+    @property
+    def modes(self) -> Sequence[str]:
+        """Supported execution modes (subprocess, inprocess, sidecar)."""
+
+
 # Built-in adapters, in detection order: the first adapter whose ``detect``
 # accepts a file decides its format.
 ADAPTERS: Registry[TraceAdapter] = Registry(
     "trace format",
     (
+        "cta.adapters.cta.reader",
         "cta.adapters.chakra.reader",
         "cta.adapters.goal.reader",
         "cta.adapters.jax.reader",
@@ -258,6 +284,7 @@ ASPECTS: Registry[Aspect] = Registry(
         "cta.aspects.device.overlap",
         "cta.aspects.device.os_runtime",
         "cta.aspects.device.roofline",
+        "cta.aspects.device.cpu",
         "cta.aspects.distributed.critical_path",
         "cta.aspects.distributed.collectives",
         "cta.aspects.distributed.rank_skew",
@@ -305,6 +332,8 @@ def register_aspect(
     required_formats: tuple[str, ...],
     any_of_formats: bool = False,
     default_enabled: bool = True,
+    required_tables: tuple[str, ...] = (),
+    any_of_tables: bool = False,
 ) -> Callable[[TAspect], TAspect]:
     """Returns a class decorator that registers a comparison aspect.
 
@@ -318,6 +347,11 @@ def register_aspect(
         any_of_formats: If True, the aspect needs at least one of
             ``required_formats`` rather than all of them.
         default_enabled: If False, the aspect only runs when requested.
+        required_tables: Bare canonical table names the aspect consumes; used
+            for table-based matching across canonical CTA bundles and raw
+            traces.
+        any_of_tables: If True, the aspect needs at least one of
+            ``required_tables`` rather than all of them.
 
     Returns:
         The decorator; it returns the class unchanged.
@@ -331,6 +365,8 @@ def register_aspect(
         instance.required_formats = required_formats
         instance.any_of_formats = any_of_formats
         instance.default_enabled = default_enabled
+        instance.required_tables = required_tables
+        instance.any_of_tables = any_of_tables
         ASPECTS.register(name, instance)
         return cls
 

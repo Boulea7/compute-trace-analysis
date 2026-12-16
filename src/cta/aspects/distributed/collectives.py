@@ -18,6 +18,7 @@ from cta.aspects.distributed import graph_tables
     title="Communication & Collective Characterization",
     required_formats=graph_tables.FORMATS,
     any_of_formats=True,
+    required_tables=("nodes", "edges", "traffic"),
 )
 class CollectivesAspect(plugins.Aspect):
     """Compares communication volume, op count and message sizes.

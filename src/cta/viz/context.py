@@ -32,15 +32,17 @@ SOURCES = (
     "ncu_findings",
     "jtop",
     "osrt",
+    "cpu_functions",
 )
 # Trace formats with step tables, in precedence order: a trial that has
 # several of them is read from the first.
 _TRACE_FORMAT_PRECEDENCE = step_slicing.TIMELINE_FORMATS
-# Raw tables read as cached, without slicing: (source name, cache table key).
-_UNSLICED_TABLES = (
-    ("ncu_kernels", "ncu.ncu_kernels"),
-    ("ncu_findings", "ncu.ncu_findings"),
-    ("jtop", "jtop.samples"),
+# Raw tables read as cached, without slicing: (source name, candidate keys).
+_UNSLICED_TABLES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("ncu_kernels", ("ncu.ncu_kernels", "cta.ncu_kernels", "ncu_kernels")),
+    ("ncu_findings", ("ncu.ncu_findings", "cta.ncu_findings", "ncu_findings")),
+    ("jtop", ("jtop.samples", "cta.samples", "samples")),
+    ("cpu_functions", ("cta.cpu_functions", "cpu_functions")),
 )
 
 
@@ -301,9 +303,11 @@ def _trial_tables(
     )
     if trace_format is not None:
         yield from _trace_format_tables(table_paths, trace_format, config)
-    for source, table_key in _UNSLICED_TABLES:
-        if table_key in table_paths:
-            yield source, pl.read_parquet(table_paths[table_key])
+    for source, candidate_keys in _UNSLICED_TABLES:
+        for table_key in candidate_keys:
+            if table_key in table_paths:
+                yield source, pl.read_parquet(table_paths[table_key])
+                break
 
 
 def _trace_format_tables(

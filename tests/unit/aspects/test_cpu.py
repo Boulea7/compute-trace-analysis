@@ -1,0 +1,116 @@
+"""Unit tests for the ``cpu`` comparison aspect."""
+
+from __future__ import annotations
+
+import pathlib
+
+import pytest
+
+import cta
+from cta.profiling import bundle as bundle_mod
+from cta.profiling import recorder as recorder_mod
+
+
+def _make_cpu_bundle(
+    tmp_path: pathlib.Path,
+    name: str,
+    rows: list[tuple[str, str, int, int, int, int, int]],
+) -> pathlib.Path:
+    """Writes a canonical CTA bundle holding ``cpu_functions`` rows.
+
+    Each tuple is ``(name, module, calls, self_ns, cum_ns, samples, rank)``.
+    """
+    rec = recorder_mod.TraceRecorder()
+    for fn_name, module, calls, self_ns, cum_ns, samples, rank in rows:
+        rec.add_cpu_function(
+            fn_name,
+            self_ns,
+            cum_ns=cum_ns,
+            calls=calls,
+            samples=samples,
+            module=module,
+            rank=rank,
+        )
+    out_dir = tmp_path / name
+    bundle_mod.write_canonical_bundle(
+        out_dir,
+        rec.to_tables(),
+        label=name,
+        profiler="cprofile",
+        sidecar=None,
+        command=None,
+        duration_s=0.1,
+        options={},
+        profiler_args=(),
+        metadata=None,
+        raw_dir=tmp_path / f"_raw_{name}",
+        keep_raw=False,
+    )
+    return out_dir
+
+
+def test_cpu_aspect_deterministic_calls_compare(
+    tmp_path: pathlib.Path,
+) -> None:
+    cache_dir = tmp_path / ".cache"
+    base_dir = _make_cpu_bundle(
+        tmp_path,
+        "base",
+        [
+            ("matmul", "ops.py", 10, 80_000_000, 90_000_000, 0, 0),
+            ("tokenize", "io.py", 5, 20_000_000, 20_000_000, 0, 0),
+        ],
+    )
+    cand_dir = _make_cpu_bundle(
+        tmp_path,
+        "cand",
+        [
+            ("matmul", "ops.py", 10, 40_000_000, 45_000_000, 0, 0),
+            ("tokenize", "io.py", 5, 10_000_000, 10_000_000, 0, 0),
+        ],
+    )
+    report = cta.compare(
+        base_dir,
+        cand_dir,
+        labels=["Base", "Cand"],
+        cache_dir=cache_dir,
+    )
+    assert list(report.aspects) == ["cpu"]
+    summary = report.to_polars("cpu")
+    metrics = {row["metric"]: row for row in summary.iter_rows(named=True)}
+    assert metrics["total_cpu_ms"]["baseline"] == pytest.approx(100.0)
+    assert metrics["total_cpu_ms"]["candidate"] == pytest.approx(50.0)
+    assert metrics["total_cpu_ms"]["speedup"] == pytest.approx(2.0)
+    assert metrics["total_calls"]["baseline"] == pytest.approx(15.0)
+    assert metrics["top1_share_pct"]["baseline"] == pytest.approx(80.0)
+    assert "total_samples" not in metrics
+
+    by_fn = report.to_polars("cpu", table="by_function")
+    assert set(by_fn["name"].to_list()) == {"matmul", "tokenize"}
+    by_mod = report.to_polars("cpu", table="by_module")
+    assert set(by_mod["module"].to_list()) == {"ops.py", "io.py"}
+    by_cum = report.to_polars("cpu", table="by_cum_time")
+    assert set(by_cum["name"].to_list()) == {"matmul", "tokenize"}
+
+
+def test_cpu_aspect_sampling_and_rank_filter(tmp_path: pathlib.Path) -> None:
+    cache_dir = tmp_path / ".cache"
+    bundle_dir = _make_cpu_bundle(
+        tmp_path,
+        "sampled",
+        [
+            ("gemm", "libblas.so", 0, 60_000_000, 60_000_000, 6, 0),
+            ("copy", "", 0, 40_000_000, 40_000_000, 4, 0),
+            ("straggler", "libblas.so", 0, 200_000_000, 200_000_000, 20, 1),
+        ],
+    )
+    report = cta.analyze(bundle_dir, ranks=[0], cache_dir=cache_dir)
+    summary = report.to_polars("cpu")
+    values = {
+        row["metric"]: row["sampled"] for row in summary.iter_rows(named=True)
+    }
+    assert values["total_cpu_ms"] == pytest.approx(100.0)
+    assert values["total_samples"] == pytest.approx(10.0)
+    assert "total_calls" not in values
+    by_mod = report.to_polars("cpu", table="by_module")
+    assert "(unknown)" in by_mod["module"].to_list()

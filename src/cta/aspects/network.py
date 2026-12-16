@@ -18,8 +18,9 @@ from cta.ingest import cache
 @plugins.register_aspect(
     "network",
     title="Network API: Bandwidth and Cross-Rank Wait by Operation and Size",
-    required_formats=("nsys", "kineto", "jax"),
+    required_formats=("nsys", "kineto", "jax", "cta"),
     any_of_formats=True,
+    required_tables=("network_ops",),
 )
 class NetworkAspect(plugins.Aspect):
     """Compares the bandwidth of communication calls per operation and size.

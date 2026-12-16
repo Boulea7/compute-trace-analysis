@@ -84,6 +84,7 @@ def _overlap_per_device(
     title="Timeline Utilization, Overlap & GPU Metrics",
     required_formats=step_slicing.TIMELINE_FORMATS,
     any_of_formats=True,
+    required_tables=("steps", "kernels"),
 )
 class OverlapAspect(plugins.Aspect):
     """Compares GPU busy/idle time, comm overlap and sampled GPU metrics.
@@ -158,9 +159,14 @@ class OverlapAspect(plugins.Aspect):
                     sums_ns["idle"] += idle
                     sums_ns["window"] += window
 
-                if "nsys.gpu_metrics" in table_paths:
+                gpu_metrics_path = (
+                    table_paths.get("nsys.gpu_metrics")
+                    or table_paths.get("cta.gpu_metrics")
+                    or table_paths.get("gpu_metrics")
+                )
+                if gpu_metrics_path is not None:
                     gpu_metrics = step_slicing.gpu_metrics_in_steps(
-                        cache.read_table(table_paths["nsys.gpu_metrics"]), steps
+                        cache.read_table(gpu_metrics_path), steps
                     )
                     if gpu_metrics.height:
                         lower_name = pl.col("metric_name").str.to_lowercase()

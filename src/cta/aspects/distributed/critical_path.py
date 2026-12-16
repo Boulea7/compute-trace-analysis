@@ -16,6 +16,7 @@ from cta.aspects.distributed import graph_tables
     title="DAG Structure & Critical Path",
     required_formats=graph_tables.FORMATS,
     any_of_formats=True,
+    required_tables=("nodes", "edges", "traffic"),
 )
 class CriticalPathAspect(plugins.Aspect):
     """Compares the execution DAG's size, depth, critical path and slack.

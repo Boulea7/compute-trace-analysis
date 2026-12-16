@@ -174,6 +174,22 @@ def _bundle_from_directory(
         for file_path in bundle_dir.rglob("*")
         if file_path.is_file() and not file_path.name.startswith(".")
     )
+    # When a canonical CTA profile manifest exists, skip its sibling ``raw/``
+    # directory so ``--keep-raw`` captures are never double-ingested.
+    cta_raw_dirs = [
+        (file_path.parent / "raw").resolve()
+        for file_path in files
+        if file_path.name == "cta_profile.json"
+    ]
+    if cta_raw_dirs:
+        files = [
+            file_path
+            for file_path in files
+            if not any(
+                file_path.resolve().is_relative_to(raw_dir)
+                for raw_dir in cta_raw_dirs
+            )
+        ]
     # Prefer .sqlite over .nsys-rep when both exist for the same stem.
     sqlite_stems = {
         file_path.with_suffix("")

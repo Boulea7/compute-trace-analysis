@@ -10,7 +10,7 @@ from cta.ingest import cache
 
 # Formats that provide an execution graph (nodes, edges and traffic tables),
 # in the order ``read_graph_tables`` prefers them.
-FORMATS = ("chakra", "chakra_host", "goal")
+FORMATS = ("chakra", "chakra_host", "goal", "cta")
 
 
 def read_graph_tables(
