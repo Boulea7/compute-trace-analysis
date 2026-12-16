@@ -112,6 +112,11 @@ Before pushing, run the same checks as CI:
 
 Add a test for a change in behaviour and a line under "Unreleased" in `CHANGELOG.md`. Cython extensions under `src/cta/` are compiled by `pip install`; rebuild with `pip install -e .` after changing `.pyx` files.
 
+## Contributors
+
+- [Abhinaba Chakraborty](https://github.com/cabhinaba3), author and maintainer
+- [Claude](https://github.com/claude), Anthropic's AI model
+
 ## License
 
 GNU General Public License v2.0. See [LICENSE](LICENSE) and [CITATION.cff](CITATION.cff).
