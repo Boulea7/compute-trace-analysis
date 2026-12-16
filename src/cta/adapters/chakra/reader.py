@@ -207,6 +207,9 @@ def _write_tables(
     The world size used for collective traffic is the larger of the
     artifact's world size and the highest rank seen plus one.
     """
+    # PyTorch's observer lists its process root node as its own parent; one
+    # self-loop leaves the whole graph unordered.
+    edges = edges.filter(pl.col("src_id") != pl.col("dst_id"))
     ranks_seen = (
         int(np.max(nodes["rank"].to_numpy())) + 1 if nodes.height else 1
     )
@@ -242,7 +245,7 @@ def _decode(codes: np.ndarray, dictionary: list[str]) -> pl.Series:
     return pl.Series(dictionary, dtype=pl.String).gather(codes)
 
 
-@plugins.register_adapter("chakra", version="1.2")
+@plugins.register_adapter("chakra", version="1.3")
 class ChakraAdapter:
     """Reads Chakra .et protobuf execution traces (one file per rank).
 
@@ -252,7 +255,7 @@ class ChakraAdapter:
     """
 
     format_name = "chakra"
-    version = "1.2"
+    version = "1.3"
 
     def detect(self, path: pathlib.Path) -> bool:
         """Checks whether a file is a Chakra .et trace.
@@ -338,13 +341,101 @@ class ChakraAdapter:
         return _write_tables(artifact, nodes, edges, out_dir)
 
 
+# PyTorch records a collective twice: the dispatcher's op (``c10d::allreduce_``)
+# and the backend's range (``nccl:all_reduce``).
+_DISPATCH_PREFIXES = ("c10d::", "_c10d_functional::")
+_BACKEND_PREFIXES = ("nccl:", "gloo:", "ucc:", "mpi:", "xccl:")
+
+
 def _classify_host_op(name: str) -> tuple[str, str]:
     """Returns the (op_class, comm_type) of a host execution trace op name."""
     lower_name = name.lower()
     for patterns, op_class, comm_type in _HOST_OP_PATTERNS:
         if any(pattern in lower_name for pattern in patterns):
             return op_class, comm_type
+    # Matched by namespace only: "broadcast" and "reduce" also name tensor ops
+    # (``aten::broadcast_to``, ``aten::index_reduce``).
+    for prefix in (*_DISPATCH_PREFIXES, *_BACKEND_PREFIXES):
+        if lower_name.startswith(prefix):
+            op = lower_name.removeprefix(prefix)
+            if op.startswith("broadcast"):
+                return "comm_coll", "BROADCAST"
+            if op.rstrip("_") == "reduce":
+                return "comm_coll", "REDUCE"
     return "compute", ""
+
+
+def _tensor_bytes(value: Any) -> int:
+    """Returns the bytes of the tensors in one host trace argument.
+
+    A tensor is recorded as ``[tensor_id, storage_id, offset, numel, itemsize,
+    device]``, and lists of tensors nest.
+    """
+    if not isinstance(value, list):
+        return 0
+    if (
+        len(value) == 6
+        and isinstance(value[5], str)
+        and all(isinstance(item, int) for item in value[:5])
+    ):
+        return value[3] * value[4]
+    return sum(_tensor_bytes(item) for item in value)
+
+
+def _buffer_bytes(node: dict[str, Any]) -> int:
+    """Returns the buffer of a communication op: its largest tensor argument.
+
+    That is the message of a send or receive, the buffer of an all-reduce or
+    broadcast, the gathered output of an all-gather and the input of a
+    reduce-scatter.
+    """
+    largest = 0
+    for side in ("inputs", "outputs"):
+        record = node.get(side)
+        if isinstance(record, dict):
+            values = record.get("values") or ()
+            largest = max([largest, *(_tensor_bytes(v) for v in values)])
+    return largest
+
+
+def _argument(node: dict[str, Any], name: str) -> int | None:
+    """Returns an op's integer argument, found by name in its ``op_schema``."""
+    schema = ""
+    for attr in node.get("attrs") or ():
+        if isinstance(attr, dict) and attr.get("name") == "op_schema":
+            schema = str(attr.get("value", ""))
+    params = schema.partition("(")[2].partition(")")[0].split(",")
+    names = [p.split("=")[0].split()[-1] for p in params if p.strip()]
+    record = node.get("inputs")
+    values = record.get("values") if isinstance(record, dict) else None
+    if name not in names or not values or names.index(name) >= len(values):
+        return None
+    value = values[names.index(name)]
+    return value if isinstance(value, int) else None
+
+
+def _drop_backend_twins(
+    names: list[str],
+    op_classes: list[str],
+    comm_types: list[str],
+    sizes: list[int],
+) -> None:
+    """Counts a transfer once when both of its records are in one trace.
+
+    Each dispatcher record cancels one backend record of the same type, which
+    becomes ``"other"``. A backend record without a twin is kept.
+    """
+    unpaired: dict[str, int] = {}
+    for name, op_class, comm_type in zip(
+        names, op_classes, comm_types, strict=True
+    ):
+        if op_class.startswith("comm_") and name.startswith(_DISPATCH_PREFIXES):
+            unpaired[comm_type] = unpaired.get(comm_type, 0) + 1
+    for index, name in enumerate(names):
+        comm_type = comm_types[index]
+        if unpaired.get(comm_type) and name.startswith(_BACKEND_PREFIXES):
+            unpaired[comm_type] -= 1
+            op_classes[index], comm_types[index], sizes[index] = "other", "", 0
 
 
 _INT64_MAX = (1 << 63) - 1
@@ -385,7 +476,7 @@ def _safe_duration_ns(value: Any, default_us: float = 1.0) -> int:
     return int(ns)
 
 
-@plugins.register_adapter("chakra_host", version="1.2")
+@plugins.register_adapter("chakra_host", version="1.4")
 class ChakraHostAdapter:
     """Reads host execution trace JSON files.
 
@@ -397,7 +488,7 @@ class ChakraHostAdapter:
     """
 
     format_name = "chakra_host"
-    version = "1.2"
+    version = "1.4"
 
     def detect(self, path: pathlib.Path) -> bool:
         """Checks whether a file is a host execution trace JSON file.
@@ -460,6 +551,7 @@ class ChakraHostAdapter:
         for index, path in enumerate(sorted(artifact.paths)):
             rank = common.infer_rank(path, index)
             payload = orjson.loads(path.read_bytes())
+            first = len(n_id)
             for node in payload.get("nodes", ()):
                 node_id = _safe_int(node["id"], 0)
                 name = str(node.get("name", ""))
@@ -467,17 +559,28 @@ class ChakraHostAdapter:
                 raw_dur = node.get("dur_us", node.get("duration_micros"))
                 duration_ns = max(0, _safe_duration_ns(raw_dur, default_us=1.0))
                 raw_bytes = node.get("comm_bytes", node.get("tensor_bytes"))
+                if raw_bytes is None and op_class.startswith("comm_"):
+                    # PyTorch records sizes only in the tensor arguments.
+                    raw_bytes = _buffer_bytes(node)
                 size_bytes = max(0, _safe_int(raw_bytes, 0))
                 default_src = rank if op_class == "comm_send" else -1
                 default_dst = rank if op_class == "comm_recv" else -1
+                peer_src, peer_dst, tag = None, None, None
+                if op_class in ("comm_send", "comm_recv"):
+                    peer_src = _argument(node, "src")
+                    peer_dst = _argument(node, "dst")
+                    tag = _argument(node, "tag")
                 src_rank = _safe_int(
-                    node.get("comm_src", node.get("src_rank")), default_src
+                    node.get("comm_src", node.get("src_rank", peer_src)),
+                    default_src,
                 )
                 dst_rank = _safe_int(
-                    node.get("comm_dst", node.get("dst_rank")), default_dst
+                    node.get("comm_dst", node.get("dst_rank", peer_dst)),
+                    default_dst,
                 )
                 message_tag = max(
-                    0, _safe_int(node.get("comm_tag", node.get("tag")), 0)
+                    0,
+                    _safe_int(node.get("comm_tag", node.get("tag", tag)), 0),
                 )
 
                 n_rank.append(rank)
@@ -507,6 +610,13 @@ class ChakraHostAdapter:
                     e_src.append(int(dep_id))
                     e_dst.append(node_id)
                     e_kind.append("data")
+
+            # Pairing is per trace file, i.e. per rank.
+            op_classes, comm_types = n_op_class[first:], n_comm_type[first:]
+            sizes = n_size[first:]
+            _drop_backend_twins(n_name[first:], op_classes, comm_types, sizes)
+            n_op_class[first:], n_comm_type[first:] = op_classes, comm_types
+            n_size[first:] = sizes
 
         count = len(n_id)
         if count:
