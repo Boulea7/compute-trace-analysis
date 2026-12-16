@@ -1,8 +1,7 @@
 """A CTA bundle must analyze to the same numbers as the raw trace it came from.
 
-usage: python check_bundle.py <name> <bundle> <raw> [--ignore TABLE ...]
+usage: python check_bundle.py <name> <bundle> <raw>
 
-``--ignore kernels`` drops the ``kernels`` comparison and its detail tables.
 Prints one PASS or FAIL line.
 """
 
@@ -53,15 +52,11 @@ def difference(a, b):
 
 def main():
     name, bundle_path, raw_path = sys.argv[1:4]
-    ignored = sys.argv[5:] if sys.argv[4:5] == ["--ignore"] else []
     try:
         bundle, raw = tables(bundle_path), tables(raw_path)
     except Exception as exc:
         print(f"FAIL equiv {name}: {type(exc).__name__}: {str(exc)[:300]}")
         return 1
-    for side in (bundle, raw):
-        for key in [k for k in side if k.split(".")[0] in ignored]:
-            del side[key]
     problems = []
     if set(bundle) != set(raw):
         problems.append(
@@ -76,8 +71,7 @@ def main():
         print(f"FAIL equiv {name}: {'; '.join(problems)[:600]}")
         return 1
     aspects = ",".join(sorted(k for k in bundle if "." not in k))
-    note = f" (ignored: {','.join(ignored)})" if ignored else ""
-    print(f"PASS equiv {name}: {len(bundle)} tables, aspects={aspects}{note}")
+    print(f"PASS equiv {name}: {len(bundle)} tables, aspects={aspects}")
     return 0
 
 

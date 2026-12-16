@@ -29,5 +29,4 @@ Optional settings:
 ## Notes
 
 - `ncu` needs permission to read hardware counters. Many shared clusters deny it.
-- A TensorRT bundle gets a `kernels` comparison that the raw `trtexec` files do not get, so `gpu.sh` leaves it out of that equivalence check.
 - `jtop` needs a Jetson. Neither script covers it beyond the error you get without one.

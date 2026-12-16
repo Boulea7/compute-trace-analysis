@@ -21,6 +21,7 @@ from tests._fixtures import jtop as jtop_fixture
 from tests._fixtures import kineto as kineto_fixture
 from tests._fixtures import ncu as ncu_fixture
 from tests._fixtures import nsys as nsys_fixture
+from tests._fixtures import trtexec as trtexec_fixture
 
 
 def _write_nsys_cta_bundle(
@@ -301,3 +302,39 @@ def test_manifest_table_name_cannot_leave_the_cache_dir(
     with pytest.raises(ValueError, match="invalid table name"):
         cta_reader.CtaBundleAdapter().ingest(artifact, tmp_path / "a" / "b")
     assert not (tmp_path / "escaped.parquet").exists()
+
+
+def test_trtexec_bundle_compares_like_its_raw_export(
+    tmp_path: pathlib.Path,
+) -> None:
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    times = trtexec_fixture.write_timing(raw / "times.json")
+    bundle = tmp_path / "bundle"
+    tables = base.ingest_with_adapter(
+        "trtexec_timing", [times], tmp_path / "tables"
+    )
+    bundle_mod.write_canonical_bundle(
+        bundle,
+        tables,
+        label="raw",
+        profiler="tensorrt",
+        sidecar=None,
+        command=None,
+        duration_s=0.0,
+        options={},
+        profiler_args=(),
+        metadata=None,
+        raw_dir=tmp_path / "none",
+        keep_raw=False,
+    )
+
+    cache_dir = tmp_path / ".cache"
+    from_raw = cta.analyze(raw, cache_dir=cache_dir)
+    from_bundle = cta.analyze(bundle, cache_dir=cache_dir)
+
+    assert set(from_raw.aspects) == set(from_bundle.aspects)
+    assert "kernels" in from_raw.aspects
+    for table in ("summary", "by_family", "by_kernel"):
+        raw_rows = from_raw.to_polars("kernels", table=table).rows()
+        assert raw_rows == from_bundle.to_polars("kernels", table=table).rows()

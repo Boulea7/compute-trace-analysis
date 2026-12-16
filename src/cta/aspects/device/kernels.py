@@ -13,7 +13,7 @@ from cta.analysis import stats
 from cta.analysis import step_slicing
 from cta.ingest import cache
 
-_KERNEL_FORMATS = ("nsys", "kineto", "jax", "cta")
+_KERNEL_FORMATS = ("nsys", "kineto", "jax", "trtexec_timing", "cta")
 
 
 def with_scope_level(kernels: pl.DataFrame, depth: int | None) -> pl.DataFrame:

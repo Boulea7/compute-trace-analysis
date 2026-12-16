@@ -74,6 +74,7 @@ def test_trtexec_timing_and_layer_fusion(tmp_path: pathlib.Path) -> None:
     )
     assert set(report.aspects) == {
         "latency",
+        "kernels",
         "overlap",
         "layer_fusion",
     }

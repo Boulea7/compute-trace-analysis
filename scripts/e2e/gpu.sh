@@ -129,8 +129,7 @@ g_trt() {
   bundle trt-fp16 tensorrt -- --onnx="$W/resnet50-fp16.onnx"
   for n in trt-fp32 trt-fp16; do
     look $n "trt_profile>0" "trt_engine>0" "steps>0"
-    # Known difference: only the bundle gets the kernels comparison.
-    equiv $n --ignore kernels
+    equiv $n
   done
   cmpr cmp-fp32-vs-fp16 "$B/trt-fp32" "$B/trt-fp16"
 }

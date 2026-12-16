@@ -103,11 +103,9 @@ print(
 PY
 }
 
-# equiv <name> [check_bundle.py options]: a bundle against its own raw trace
+# equiv <name>: a bundle against its own raw trace
 equiv() {
-  local name=$1
-  shift
-  [ -f "$B/$name/cta_profile.json" ] && python "$E/check_bundle.py" "$name" "$B/$name" "$B/$name/raw" "$@"
+  [ -f "$B/$1/cta_profile.json" ] && python "$E/check_bundle.py" "$1" "$B/$1" "$B/$1/raw"
 }
 
 # ddp_equiv <name>: merged per-rank bundles against the same ranks' raw traces
