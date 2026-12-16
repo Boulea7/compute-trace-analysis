@@ -15,6 +15,7 @@ import polars as pl
 import pytest
 
 from cta import models
+from cta import plugins
 from cta.adapters.nsys import reader
 
 REAL_DATA_DIR = pathlib.Path(__file__).resolve().parents[2] / "data_real"
@@ -242,3 +243,92 @@ def test_real_gpu_metrics_keep_zero_samples_and_are_windowed(
     samples_in_steps = step_slicing.gpu_metrics_in_steps(gpu_metrics, steps)
     # Idle time outside the steps of the capture is excluded.
     assert 0 < samples_in_steps.height < gpu_metrics.height
+
+
+def _write_processes(
+    path: pathlib.Path, devices_by_pid: dict[int, list[int]], steps: int = 3
+) -> None:
+    """Writes one export of the processes of ``nsys -- torchrun``."""
+    conn = sqlite3.connect(path)
+    conn.executescript(
+        """
+        CREATE TABLE StringIds (id INTEGER PRIMARY KEY, value TEXT);
+        CREATE TABLE CUPTI_ACTIVITY_KIND_KERNEL (
+            demangledName INTEGER, start INTEGER, end INTEGER,
+            deviceId INTEGER, streamId INTEGER, correlationId INTEGER,
+            globalPid INTEGER
+        );
+        CREATE TABLE CUPTI_ACTIVITY_KIND_RUNTIME (
+            nameId INTEGER, start INTEGER, end INTEGER,
+            globalTid INTEGER, correlationId INTEGER
+        );
+        CREATE TABLE NVTX_EVENTS (
+            text TEXT, start INTEGER, end INTEGER, globalTid INTEGER
+        );
+        INSERT INTO StringIds VALUES (1, 'kernel'), (2, 'cudaLaunchKernel');
+        """
+    )
+    for offset, (pid, devices) in enumerate(sorted(devices_by_pid.items())):
+        thread = (pid << 24) | 1
+        # CUDA numbers correlation ids per process, so they collide.
+        correlation = 0
+        for step in range(steps):
+            # The processes run side by side, slightly shifted.
+            start = 1_000_000 * step + 1_000 * offset
+            conn.execute(
+                "INSERT INTO NVTX_EVENTS VALUES (?, ?, ?, ?)",
+                (f"step_{step}", start, start + 900_000, thread),
+            )
+            for device in devices:
+                correlation += 1
+                conn.execute(
+                    "INSERT INTO CUPTI_ACTIVITY_KIND_RUNTIME "
+                    "VALUES (2, ?, ?, ?, ?)",
+                    (start + 10, start + 20, thread, correlation),
+                )
+                conn.execute(
+                    "INSERT INTO CUPTI_ACTIVITY_KIND_KERNEL "
+                    "VALUES (1, ?, ?, ?, 7, ?, ?)",
+                    (start + 100, start + 500, device, correlation, pid << 24),
+                )
+    conn.commit()
+    conn.close()
+
+
+@pytest.mark.parametrize(
+    ("devices_by_pid", "ranks"),
+    [
+        # Two processes with a GPU each: two ranks, numbered by GPU.
+        ({700: [1], 800: [0]}, {0: [0], 1: [1]}),
+        # One process driving two GPUs stays one rank.
+        ({700: [0, 1]}, {0: [0, 1]}),
+        # Two processes sharing a GPU stay one rank.
+        ({700: [0], 800: [0]}, {0: [0]}),
+    ],
+)
+def test_processes_with_their_own_gpus_are_ranks(
+    tmp_path: pathlib.Path,
+    devices_by_pid: dict[int, list[int]],
+    ranks: dict[int, list[int]],
+) -> None:
+    report = tmp_path / "trace.sqlite"
+    _write_processes(report, devices_by_pid)
+
+    tables = plugins.ADAPTERS["nsys"].ingest(
+        models.TraceArtifact(format="nsys", paths=(report,)), tmp_path / "out"
+    )
+
+    kernels = pl.read_parquet(tables["kernels"])
+    assert {
+        rank: sorted(set(group["device"]))
+        for (rank,), group in kernels.group_by("rank", maintain_order=True)
+    } == ranks
+    steps = pl.read_parquet(tables["steps"])
+    processes_per_rank = len(devices_by_pid) // len(ranks)
+    assert steps.group_by("rank").len()["len"].to_list() == [
+        3 * processes_per_rank
+    ] * len(ranks)
+    calls = pl.read_parquet(tables["runtime_calls"])
+    assert calls.height == kernels.height
+    assert sorted(set(calls["rank"])) == sorted(ranks)
+    assert kernels["step"].is_between(0, 2).all()

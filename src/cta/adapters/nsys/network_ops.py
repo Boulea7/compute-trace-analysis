@@ -32,6 +32,10 @@ _MPI_CALLS = {
         "NULL AS remoteRank FROM MPI_COLLECTIVES_EVENTS"
     ),
 }
+# Restricts a table of calls to one process of a multi-process report.
+_OF_PROCESS = (
+    "SELECT * FROM {table} WHERE ((globalTid >> 24) & 16777215) = {process}"
+)
 _UCX_QUERY = """
 SELECT e.start AS start_ns, e."end" AS end_ns, s.value AS name,
        COALESCE(e.packedSize, 0) AS size
@@ -39,11 +43,25 @@ FROM UCP_SUBMIT_EVENTS e JOIN StringIds s ON s.id = e.textId
 """
 
 
+def _of_process(
+    conn: sqlite3.Connection, table: str, process: int | None
+) -> str:
+    """Returns the query of ``table``'s calls made by ``process``."""
+    has_thread = any(
+        row[1] == "globalTid"
+        for row in conn.execute(f"PRAGMA table_info({table})")
+    )
+    if process is None or not has_thread:
+        return f"SELECT * FROM {table}"
+    return _OF_PROCESS.format(table=table, process=int(process))
+
+
 def host_network_ops(
     conn: sqlite3.Connection,
     tables: set[str],
     rank: int,
     steps: pl.DataFrame,
+    process: int | None = None,
 ) -> pl.DataFrame:
     """Reads the MPI and UCX calls of one rank's export.
 
@@ -58,6 +76,7 @@ def host_network_ops(
         rank: The rank written to every row.
         steps: The rank's step ranges (``step``, ``start_ns``, ``end_ns``),
             used to number the calls; calls outside every step get -1.
+        process: Process id whose calls to read, or None for every call.
 
     Returns:
         A frame conforming to ``table_schemas.NETWORK_OPS``; empty when the
@@ -71,7 +90,9 @@ def host_network_ops(
     )
     remote_rank = "remoteRank" if has_remote else "NULL"
     calls = [
-        sql.format(remote_rank=remote_rank)
+        sql.format(remote_rank=remote_rank).replace(
+            f"FROM {table}", f"FROM ({_of_process(conn, table, process)})"
+        )
         for table, sql in _MPI_CALLS.items()
         if table in tables
     ]
@@ -81,7 +102,9 @@ def host_network_ops(
         )
         frames.append(_mpi_rows(mpi))
     if "UCP_SUBMIT_EVENTS" in tables:
-        frames.append(_ucx_rows(pl.read_database(_UCX_QUERY, conn)))
+        source = f"({_of_process(conn, 'UCP_SUBMIT_EVENTS', process)})"
+        query = _UCX_QUERY.replace("UCP_SUBMIT_EVENTS", source)
+        frames.append(_ucx_rows(pl.read_database(query, conn)))
     if not frames:
         return pl.DataFrame(schema=table_schemas.NETWORK_OPS)
     ops = pl.concat(frames, how="vertical_relaxed")

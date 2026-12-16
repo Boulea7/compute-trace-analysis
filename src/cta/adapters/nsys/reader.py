@@ -435,6 +435,77 @@ def _table_gpu_metrics(columns: dict[str, Any]) -> pl.DataFrame:
     )
 
 
+# Per-activity and per-call columns, by the thread column that owns them.
+_GPU_COLUMNS = (
+    "gpu_name",
+    "gpu_category",
+    "gpu_start",
+    "gpu_end",
+    "gpu_bytes",
+    "gpu_stream",
+    "gpu_device",
+    "gpu_launch_ns",
+    "gpu_launch_thread",
+    "gpu_process",
+)
+_NVTX_COLUMNS = ("nvtx_text", "nvtx_start", "nvtx_end", "nvtx_thread")
+_CALL_COLUMNS = ("name", "start", "end", "thread", "correlation")
+
+
+def _process_of(threads: np.ndarray) -> np.ndarray:
+    """Returns the process id in each nsys ``globalTid`` (-1 stays -1)."""
+    return np.where(threads < 0, -1, (threads >> 24) & 0xFFFFFF)
+
+
+def _gpu_processes(columns: dict[str, Any]) -> np.ndarray:
+    """Returns each GPU activity's process id, else its launch thread's."""
+    owner = columns["gpu_process"]
+    launched = _process_of(columns["gpu_launch_thread"])
+    return np.where(owner >= 0, owner, launched)
+
+
+def _rank_processes(columns: dict[str, Any]) -> list[tuple[int, list[int]]]:
+    """Returns ``(process, devices)`` per rank of a multi-process report.
+
+    ``nsys profile -- torchrun`` puts every rank in one report, which holds no
+    rank numbers. Processes that each drive their own GPUs are taken to be
+    ranks, numbered by their lowest device and then their process id. A single
+    process, or processes sharing a GPU, give an empty list: one rank.
+    """
+    process = _gpu_processes(columns)
+    devices = {
+        int(pid): sorted(set(columns["gpu_device"][process == pid].tolist()))
+        for pid in np.unique(process[process >= 0])
+    }
+    used = [device for owned in devices.values() for device in owned]
+    if len(devices) < 2 or len(used) != len(set(used)):
+        return []
+    return sorted(devices.items(), key=lambda item: (item[1][0], item[0]))
+
+
+def _of_process(
+    columns: dict[str, Any], process: int, devices: list[int]
+) -> dict[str, Any]:
+    """Returns the columns of one process's activities, ranges and calls."""
+    owner = _gpu_processes(columns)
+    # An activity that names no process belongs to its device's.
+    gpu = (owner == process) | (
+        (owner < 0) & np.isin(columns["gpu_device"], devices)
+    )
+    nvtx = _process_of(columns["nvtx_thread"]) == process
+    calls = columns["runtime_calls"]
+    called = _process_of(calls["thread"]) == process
+    return {
+        **columns,
+        **{key: columns[key][gpu] for key in _GPU_COLUMNS},
+        **{key: columns[key][nvtx] for key in _NVTX_COLUMNS},
+        "runtime_calls": {
+            "names": calls["names"],
+            **{key: calls[key][called] for key in _CALL_COLUMNS},
+        },
+    }
+
+
 def _ingest_report(db_path: pathlib.Path, rank: int) -> dict[str, pl.DataFrame]:
     """Reads the tables of one SQLite export.
 
@@ -443,7 +514,9 @@ def _ingest_report(db_path: pathlib.Path, rank: int) -> dict[str, pl.DataFrame]:
 
     Args:
         db_path: The SQLite export, opened read-only.
-        rank: The rank written to the kernels, steps and gpu_metrics rows.
+        rank: The rank written to the kernels, steps and gpu_metrics rows. A
+            report of several rank processes numbers them
+            ``rank * processes + index`` (see ``_rank_processes``).
 
     Returns:
         The ``kernels``, ``steps``, ``runtime``, ``osrt``, ``gpu_metrics``,
@@ -463,6 +536,51 @@ def _ingest_report(db_path: pathlib.Path, rank: int) -> dict[str, pl.DataFrame]:
     finally:
         conn.close()
 
+    ranks = _rank_processes(columns)
+    parts = [
+        _ingest_process(
+            db_path,
+            tables,
+            _of_process(columns, process, devices),
+            rank * len(ranks) + index,
+            process,
+        )
+        for index, (process, devices) in enumerate(ranks)
+    ] or [_ingest_process(db_path, tables, columns, rank, None)]
+    per_process = {
+        key: parts[0][key]
+        if len(parts) == 1
+        else pl.concat([part[key] for part in parts], how="vertical_relaxed")
+        for key in parts[0]
+    }
+    return {
+        **per_process,
+        "runtime": runtime,
+        "osrt": osrt,
+        "gpu_metrics": gpu_metrics,
+    }
+
+
+def _ingest_process(
+    db_path: pathlib.Path,
+    tables: set[str],
+    columns: dict[str, Any],
+    rank: int,
+    process: int | None,
+) -> dict[str, pl.DataFrame]:
+    """Builds the tables that belong to one rank of a report.
+
+    Args:
+        db_path: The SQLite export.
+        tables: The names of the export's tables.
+        columns: The rank's columns (all of them for a one-rank report).
+        rank: The rank written to every row.
+        process: The rank's process id, or None for a one-rank report.
+
+    Returns:
+        The ``kernels``, ``steps``, ``network_ops`` and ``runtime_calls``
+        frames.
+    """
     # Activities in start order (ties keep their table order).
     order = np.argsort(columns["gpu_start"], kind="stable")
     event_steps, event_scopes, event_scope_paths, steps = _label_events(
@@ -511,7 +629,9 @@ def _ingest_report(db_path: pathlib.Path, rank: int) -> dict[str, pl.DataFrame]:
     with contextlib.closing(
         sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     ) as host_conn:
-        host_ops = network_ops.host_network_ops(host_conn, tables, rank, steps)
+        host_ops = network_ops.host_network_ops(
+            host_conn, tables, rank, steps, process
+        )
     calls = columns["runtime_calls"]
     return {
         "runtime_calls": runtime_calls.runtime_calls_frame(
@@ -526,9 +646,6 @@ def _ingest_report(db_path: pathlib.Path, rank: int) -> dict[str, pl.DataFrame]:
         ),
         "kernels": kernels,
         "steps": steps,
-        "runtime": runtime,
-        "osrt": osrt,
-        "gpu_metrics": gpu_metrics,
         "network_ops": pl.concat(
             [
                 network.ops_from_kernels(
@@ -540,7 +657,7 @@ def _ingest_report(db_path: pathlib.Path, rank: int) -> dict[str, pl.DataFrame]:
     }
 
 
-@plugins.register_adapter("nsys", version="2.5")
+@plugins.register_adapter("nsys", version="2.6")
 class NsysAdapter:
     """Reads Nsight Systems reports and SQLite exports, one per rank.
 
@@ -550,7 +667,7 @@ class NsysAdapter:
     """
 
     format_name = "nsys"
-    version = "2.5"
+    version = "2.6"
 
     def detect(self, path: pathlib.Path) -> bool:
         """Returns whether a file is an Nsight Systems report or export.
