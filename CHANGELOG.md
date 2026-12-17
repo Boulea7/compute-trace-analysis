@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `cta compare` no longer compares the candidate with itself when two inputs have the same name, such as `baseline/run` and `candidate/run`, and `--labels` gives them different labels. `run_comparison` and manifests now reject groups that share an id (#8).
 - GOAL text: a `/*` inside a `//` or `#` comment no longer hides the rest of the file, and a line may hold several block comments (#28).
 
 ## 0.1.0 - 2026-12-16

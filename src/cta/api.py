@@ -55,16 +55,23 @@ def _config(
 def _with_distinct_labels(
     groups: list[models.TrialGroup],
 ) -> list[models.TrialGroup]:
-    """Appends each group's position to every label if any two collide.
+    """Makes the labels and the ids of the groups unique.
+
+    If any two labels collide, every label and id gets the group's position
+    appended. If only ids collide, as for ``baseline/run`` and
+    ``candidate/run`` with explicit labels, the labels stay as they are.
 
     The groups are copied, not modified: callers may reuse their own.
     """
-    labels = [group.label for group in groups]
-    if len(set(labels)) == len(labels):
+    has_distinct_labels = len({g.label for g in groups}) == len(groups)
+    has_distinct_ids = len({g.group_id for g in groups}) == len(groups)
+    if has_distinct_labels and has_distinct_ids:
         return groups
     return [
         dataclasses.replace(
-            group, label=f"{group.label}_{i}", group_id=f"{group.group_id}_{i}"
+            group,
+            label=group.label if has_distinct_labels else f"{group.label}_{i}",
+            group_id=f"{group.group_id}_{i}",
         )
         for i, group in enumerate(groups)
     ]
@@ -144,7 +151,8 @@ def compare(
     """Compares a baseline with one or more candidates.
 
     If any two inputs end up with the same label, every group's label and id
-    get its position appended (``<label>_<i>``).
+    get its position appended (``<label>_<i>``). If only their ids are the
+    same, the position is appended to the ids and the labels are kept.
 
     Args:
         baseline: The baseline trace(s).
