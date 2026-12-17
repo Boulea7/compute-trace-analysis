@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- GOAL text: a `/*` inside a `//` or `#` comment no longer hides the rest of the file, and a line may hold several block comments (#28).
+
 ## 0.1.0 - 2026-12-16
 
 ### Trace adapters and ingestion
