@@ -177,6 +177,91 @@ def test_cache_and_pair_comparison(tmp_path: pathlib.Path) -> None:
     assert cache.CacheStore(cache_dir).clear() == 2
 
 
+def _write_mock_run(run_dir: pathlib.Path, latencies_ms: list[float]) -> None:
+    """Writes one `.mocktrace` file per latency below `run_dir`."""
+    run_dir.mkdir(parents=True)
+    for trial, latency_ms in enumerate(latencies_ms):
+        metrics = {
+            "latency_ms": latency_ms,
+            "compute": 80.0,
+            "exposed_comm": 20.0,
+        }
+        (run_dir / f"t{trial}.mocktrace").write_text(json.dumps(metrics))
+
+
+def test_compare_directories_with_the_same_name(tmp_path: pathlib.Path) -> None:
+    baseline_dir = tmp_path / "baseline" / "run"
+    candidate_dir = tmp_path / "candidate" / "run"
+    _write_mock_run(baseline_dir, [100.0])
+    _write_mock_run(candidate_dir, [125.0])
+
+    report = cta.compare(
+        baseline_dir,
+        candidate_dir,
+        labels=["base", "cand"],
+        gates={"latency_ms": 10.0},
+        cache_dir=tmp_path / ".cache",
+    )
+    row = report.to_polars("mock_perf").row(0, named=True)
+    assert row["baseline"] == pytest.approx(100.0)
+    assert row["candidate"] == pytest.approx(125.0)
+    assert len(report.violations) == 1
+    assert [group.label for group in report.groups] == ["base", "cand"]
+    assert list(report.sources) == [g.group_id for g in report.groups]
+    assert len(report.sources) == 2
+
+
+def test_compare_same_id_with_different_trial_counts(
+    tmp_path: pathlib.Path,
+) -> None:
+    _write_mock_run(tmp_path / "run", [100.0, 110.0])
+    trials = [tmp_path / "run" / f"t{trial}.mocktrace" for trial in (0, 1)]
+    bundles = tuple(cta.resolve_bundle(path) for path in trials)
+    baseline = cta.TrialGroup(group_id="run", label="base", trials=bundles)
+    candidate = cta.TrialGroup(group_id="run", label="cand", trials=bundles[1:])
+
+    report = cta.compare(baseline, candidate, cache_dir=tmp_path / ".cache")
+    row = report.to_polars("mock_perf").row(0, named=True)
+    assert row["baseline"] == pytest.approx(105.0)
+    assert row["candidate"] == pytest.approx(110.0)
+    assert (baseline.group_id, candidate.group_id) == ("run", "run")
+
+
+def test_compare_keeps_ids_unique_when_one_looks_suffixed(
+    tmp_path: pathlib.Path,
+) -> None:
+    _write_mock_run(tmp_path / "run", [100.0])
+    trace_path = tmp_path / "run" / "t0.mocktrace"
+    bundle = cta.resolve_bundle(trace_path)
+    groups = [
+        cta.TrialGroup(group_id=group_id, label=label, trials=(bundle,))
+        for group_id, label in [("run", "a"), ("run", "b"), ("run_1", "c")]
+    ]
+    report = cta.compare(*groups, cache_dir=tmp_path / ".cache")
+    assert len({group.group_id for group in report.groups}) == 3
+    assert [group.label for group in report.groups] == ["a", "b", "c"]
+
+
+def test_manifest_with_duplicate_group_ids_is_rejected(
+    tmp_path: pathlib.Path,
+) -> None:
+    _write_mock_run(tmp_path / "a", [100.0])
+    _write_mock_run(tmp_path / "b", [125.0])
+    manifest_path = tmp_path / "sweep.yaml"
+    manifest_path.write_text(
+        """
+groups:
+  - {id: run, label: Baseline, path: a}
+  - {id: run, label: Optimized, path: b}
+"""
+    )
+    groups, config = cta.load_manifest(manifest_path)
+    with pytest.raises(
+        ValueError, match="'run' is used by Baseline, Optimized"
+    ):
+        cta.run_comparison(groups, config)
+
+
 def test_manifest_multitrial_and_exporters(tmp_path: pathlib.Path) -> None:
     for group_prefix, latencies_ms in [
         ("g0", [10.0, 10.2, 9.8]),

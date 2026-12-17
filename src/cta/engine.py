@@ -166,13 +166,46 @@ def select_aspects(
     return selected
 
 
+def _check_distinct_ids(groups: Sequence[models.TrialGroup]) -> None:
+    """Raises ValueError if two groups share an id.
+
+    Tables are looked up by group id, so a shared id would give both groups
+    the tables of the last one.
+    """
+    labels_by_id: dict[str, list[str]] = {}
+    for group in groups:
+        labels_by_id.setdefault(group.group_id, []).append(group.label)
+    shared = [
+        f"'{group_id}' is used by {', '.join(labels)}"
+        for group_id, labels in labels_by_id.items()
+        if len(labels) > 1
+    ]
+    if shared:
+        raise ValueError(f"Group ids must be unique: {'; '.join(shared)}")
+
+
 def run_comparison(
     groups: Sequence[models.TrialGroup],
     config: models.AnalysisConfig | None = None,
 ) -> models.Report:
-    """Analyses one group or compares several groups."""
+    """Analyses one group or compares several groups.
+
+    Args:
+        groups: The groups, baseline first. Their ids must be unique.
+        config: The analysis options; None uses the defaults.
+
+    Returns:
+        The report.
+
+    Raises:
+        ValueError: There are no groups, two groups share an id, the groups
+            have no trace format or tables in common, a requested aspect
+            does not apply, or a gate metric is not reported and
+            ``allow_missing_gates`` is False.
+    """
     if not groups:
         raise ValueError("Analysis requires at least 1 trace group")
+    _check_distinct_ids(groups)
     config = config or models.AnalysisConfig()
     group_tuple = tuple(groups)
     common_formats = set.intersection(*(g.formats for g in group_tuple))
