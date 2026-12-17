@@ -20,6 +20,7 @@ import pytest
 
 from cta import models
 from cta.adapters.goal import _parser
+from cta.adapters.goal import _scanner
 from cta.adapters.goal import reader
 from tests._fixtures import goal as synth_goal
 from tests._fixtures import training
@@ -270,6 +271,47 @@ def test_result_does_not_depend_on_the_thread_count_or_the_cut(
         for threads, chunk in ((1, 1), (3, 100), (8, 1000), (4, 1 << 20)):
             split = _parser.read_goal(str(path), threads, chunk)
             assert _same(whole, split), (name, threads, chunk)
+
+
+@pytest.mark.parametrize(
+    ("body", "labels"),
+    [
+        ("// see /* here\na: calc 1\nb: calc 2", ["a", "b"]),
+        ("# see /* here\na: calc 1", ["a"]),
+        ("//* x\na: calc 1", ["a"]),
+        ("a: calc 1 # // /*\nb: calc 2", ["a", "b"]),
+        ("/* x */ a: calc 1 /* y */\nb: calc 2", ["a", "b"]),
+        ("/* x */ a: /* y */ calc /* z */ 1", ["a"]),
+        ("a: calc/* x */1", ["a"]),
+        ("/* x */ /* open\na: calc 1\n*/\nb: calc 2", ["b"]),
+        ("/* open\n*/ a: calc 1 // /*\nb: calc 2", ["a", "b"]),
+        ("/* open\n*/ a: calc 1 /* again\nb: calc 2\n*/", ["a"]),
+        ("/* // x */ a: calc 1", ["a"]),
+        ("/* open\n// # */ a: calc 1", ["a"]),
+        ("/*/ a: calc 1\n*/ b: calc 2", ["b"]),
+        ("a: calc 1 */\nb: calc 2", ["b"]),
+    ],
+)
+def test_the_comment_that_opens_first_wins(
+    tmp_path: pathlib.Path, body: str, labels: list[str]
+) -> None:
+    # The second rank is lost if a comment in the first one never closes.
+    text = f"rank 0 {{\n{body}\n}}\nrank 1 {{\nlast: calc 3\n}}\n"
+    path = _write(tmp_path / "c.goal", text)
+    nodes = reader.parse_goal_text(path)[0]
+    assert nodes["name"].to_list() == [*labels, "last"]
+    assert nodes["rank"].to_list() == [0] * len(labels) + [1]
+    whole = _parser.read_goal(str(path), 1, 1 << 40)
+    assert _same(whole, _parser.read_goal(str(path), 2, 1))
+
+
+def test_a_line_comment_does_not_hide_the_next_rank_header() -> None:
+    first = b"rank 0 {\n// see /* here\na: calc 1\n}\n"
+    text = first + b"rank 1 {\nb: calc 2\n}\n"
+    assert _scanner.find_rank_splits(text, 1) == [
+        (0, len(first)),
+        (len(first), len(text)),
+    ]
 
 
 def test_an_empty_schedule_gives_empty_tables_of_the_right_types(

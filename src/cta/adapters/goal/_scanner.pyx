@@ -167,93 +167,59 @@ cdef inline bint _scratch_ensure(_ScratchBuf* sb, size_t need) noexcept nogil:
 cdef _Slice _code_of(
     _Slice raw, bint* in_block, _ScratchBuf* scratch, int* err
 ) noexcept nogil:
-    """Strips comments and whitespace from one line, matching syntax.cpp."""
+    """Strips comments and whitespace from one line.
+
+    Reads left to right, so the comment that opens first wins: a "/*" after
+    "//" or "#" is text, and so is a "//" or "#" inside a block comment. Each
+    block comment closed on the line becomes one space. ``in_block`` carries
+    an open block comment from line to line.
+    """
     cdef _Slice out
-    cdef const unsigned char* s
-    cdef size_t n, before_len, after_start, after_len, new_len
-    cdef Py_ssize_t close_idx, open_idx, slash_idx
-    cdef const unsigned char* hash_hit
+    cdef const unsigned char* s = raw.ptr
+    cdef size_t n = raw.length, i = 0, w = 0
+    cdef Py_ssize_t close_idx
+    cdef unsigned char c
     if (
         not in_block[0]
-        and memchr(raw.ptr, 47, raw.length) == NULL
-        and memchr(raw.ptr, 35, raw.length) == NULL
+        and memchr(s, 47, n) == NULL
+        and memchr(s, 35, n) == NULL
     ):
         return _strip(raw)
 
-    raw = _strip(raw)
-    if not _scratch_ensure(scratch, raw.length + 4):
+    # Never longer than the line: a closed comment is at least two bytes.
+    if not _scratch_ensure(scratch, n + 1):
         err[0] = _ERR_OOM
         out.ptr = NULL
         out.length = 0
         return out
-    if raw.length > 0:
-        memcpy(scratch.data, raw.ptr, raw.length)
-    s = scratch.data
-    n = raw.length
 
-    if in_block[0]:
-        close_idx = _find_pair(s, n, 42, 47)  # "*/"
-        if close_idx < 0:
-            out.ptr = scratch.data
-            out.length = 0
-            return out
-        out.ptr = s + close_idx + 2
-        out.length = n - (<size_t>close_idx + 2)
-        out = _strip(out)
-        if out.length > 0:
-            # Copy down inside scratch (use loop or temp offset safely).
-            for after_start in range(out.length):
-                scratch.data[after_start] = out.ptr[after_start]
-        s = scratch.data
-        n = out.length
-        in_block[0] = False
+    while i < n:
+        if in_block[0]:
+            close_idx = _find_pair(s + i, n - i, 42, 47)  # "*/"
+            if close_idx < 0:
+                break
+            i += <size_t>close_idx + 2
+            in_block[0] = False
+            scratch.data[w] = 32  # ' '
+            w += 1
+            continue
+        c = s[i]
+        if c == 35:  # "#"
+            break
+        if c == 47 and i + 1 < n:
+            if s[i + 1] == 47:  # "//"
+                break
+            if s[i + 1] == 42:  # "/*"
+                in_block[0] = True
+                i += 2
+                continue
+        scratch.data[w] = c
+        w += 1
+        i += 1
 
-    open_idx = _find_pair(s, n, 47, 42)  # "/*"
-    if open_idx >= 0:
-        before_len = <size_t>open_idx
-        after_start = <size_t>open_idx + 2
-        after_len = n - after_start
-        close_idx = _find_pair(s + after_start, after_len, 42, 47)
-        if close_idx >= 0:
-            # before + " " + after[close+2:]
-            scratch.data[before_len] = 32  # ' '
-            after_start = after_start + <size_t>close_idx + 2
-            after_len = n - after_start
-            for new_len in range(after_len):
-                scratch.data[before_len + 1 + new_len] = s[after_start + new_len]
-            n = before_len + 1 + after_len
-            out.ptr = scratch.data
-            out.length = n
-            out = _strip(out)
-            s = out.ptr
-            n = out.length
-        else:
-            out.ptr = s
-            out.length = before_len
-            out = _strip(out)
-            s = out.ptr
-            n = out.length
-            in_block[0] = True
-
-    slash_idx = _find_pair(s, n, 47, 47)  # "//"
-    if slash_idx >= 0:
-        out.ptr = s
-        out.length = <size_t>slash_idx
-        out = _strip(out)
-        s = out.ptr
-        n = out.length
-
-    hash_hit = <const unsigned char*>memchr(s, 35, n)  # "#"
-    if hash_hit != NULL:
-        out.ptr = s
-        out.length = <size_t>(hash_hit - s)
-        out = _strip(out)
-        s = out.ptr
-        n = out.length
-
-    out.ptr = s
-    out.length = n
-    return out
+    out.ptr = scratch.data
+    out.length = w
+    return _strip(out)
 
 
 cdef inline bint _parse_u64(
