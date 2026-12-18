@@ -27,7 +27,7 @@ from cta.analysis import network
 _XPROF_HEAD_RE = re.compile(r'\{\s*"displayTimeUnit"\s*:\s*"ns"')
 
 
-@plugins.register_adapter("kineto", version="2.6")
+@plugins.register_adapter("kineto", version="2.7")
 class KinetoAdapter:
     """Reads PyTorch Profiler (Kineto) Chrome traces, one file per rank.
 
@@ -37,7 +37,7 @@ class KinetoAdapter:
     """
 
     format_name = "kineto"
-    version = "2.6"
+    version = "2.7"
 
     def detect(self, path: pathlib.Path) -> bool:
         """Returns whether a file looks like a Kineto Chrome trace.
@@ -83,9 +83,10 @@ class KinetoAdapter:
         # Runtime API name -> [total duration in ns, number of calls].
         runtime_totals: dict[str, list[int]] = {}
 
-        for shard_index, path in enumerate(sorted(artifact.paths)):
+        positions = common.fallback_positions(artifact.paths)
+        for path in sorted(artifact.paths):
             columns = _parser.read_kineto(str(path))
-            rank = _shard_rank(columns, path, shard_index)
+            rank = _shard_rank(columns, path, positions[path])
             shard_kernels, shard_steps, shard_ops, shard_calls = _ingest_shard(
                 columns, rank, runtime_totals
             )
@@ -137,7 +138,7 @@ def _shard_rank(columns: dict[str, Any], path: pathlib.Path, index: int) -> int:
     """Returns the rank of a shard.
 
     The rank is the trace's own ``distributedInfo.rank``, else a rank in the
-    file name, else the shard's index.
+    file name, else the shard's position from ``common.fallback_positions``.
     """
     if columns["rank"] is not None:
         return int(columns["rank"])

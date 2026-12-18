@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A rank in a file name now needs a `rank` or `.r` prefix, as in `trace_rank3.sqlite` or `trace.r3.json`. A bare number counts only in Chakra's `trace.3.et` form, up to 5 digits. Before, any digits between dots were read as a rank: PyTorch Profiler's default `worker0.<timestamp_ns>.pt.trace.json` gave a 19-digit rank and ingestion failed on the Int32 rank column, and `llama3.1.nsys-rep` became rank 1. A rank too large for Int32 now falls back to the file's position, as a name with no rank does. That position counts numbers by value, so `ddp.10.sqlite` comes after `ddp.9.sqlite`, as `nsys profile -o ddp.%q{RANK}` names them. Adapters nsys 2.7, kineto 2.7, chakra 1.4 and chakra_host 1.5 refresh cached results that kept a wrong rank (#10).
 - Markdown tables escape pipes and replace line breaks with spaces in headers and cells. Network metrics such as `comm_time_ms|nccl` no longer shift the remaining columns (#37).
 - Nsight Compute now scales prefixed counters correctly, handles incomplete CSV rows and null rule fields, and keeps findings linked to their kernels across files. Adapter 2.2 refreshes cached results (#20).
 - `cta profile ncu --opt csv=true` now asks ncu for base units, as the report converter does. ncu used to write times and sizes with prefixes such as `us` and `Mbyte`.

@@ -161,6 +161,42 @@ def test_rank_from_filename_when_trace_has_no_distributed_info(
     assert sorted(kernels["rank"].unique().to_list()) == [0, 1]
 
 
+def test_profiler_timestamp_in_filename_is_not_a_rank(
+    tmp_path: pathlib.Path,
+) -> None:
+    # PyTorch Profiler's default name, <worker>.<timestamp_ns>.pt.trace.json.
+    # The timestamp used to be read as the rank and overflowed Int32 (#10).
+    trace_path = _rank_trace(
+        tmp_path / "worker0.1712345678901234567.pt.trace.json",
+        t0_us=1_000.0,
+        rank=None,
+    )
+    tables = _ingest([trace_path], tmp_path / "o")
+    assert tables["kernels"]["rank"].unique().to_list() == [0]
+    assert tables["steps"]["rank"].unique().to_list() == [0]
+
+
+def test_numbered_shards_without_ranks_keep_their_order(
+    tmp_path: pathlib.Path,
+) -> None:
+    # nsys profile -o ddp.%q{RANK} style names: the number is no longer read
+    # as a rank, so the rank is the shard's position, which must count 10
+    # after 9 rather than after 1.
+    paths = [
+        _rank_trace(
+            tmp_path / f"ddp.{rank}.json",
+            t0_us=1_000.0 + rank,
+            rank=None,
+            device=rank,
+        )
+        for rank in range(12)
+    ]
+    kernels = _ingest(paths, tmp_path / "o")["kernels"]
+    pairs = kernels.select("rank", "device").unique().sort("rank")
+    assert pairs["rank"].to_list() == list(range(12))
+    assert pairs["device"].to_list() == list(range(12))
+
+
 def test_kernel_is_attributed_to_the_step_that_launched_it(
     tmp_path: pathlib.Path,
 ) -> None:
