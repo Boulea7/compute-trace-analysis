@@ -67,3 +67,31 @@ def test_strings_from_ends_arrow_roundtrip_and_validation() -> None:
 )
 def test_infer_rank_reads_only_explicit_ranks(name: str, expected: int) -> None:
     assert common.infer_rank(pathlib.Path(name), 7) == expected
+
+
+def test_paths_sort_with_numbers_by_value() -> None:
+    names = ["ddp.10.sqlite", "ddp.2.sqlite", "ddp.1.sqlite", "ddp.0.sqlite"]
+    ordered = common.sort_paths([pathlib.Path(name) for name in names])
+    assert [path.name for path in ordered] == [
+        "ddp.0.sqlite",
+        "ddp.1.sqlite",
+        "ddp.2.sqlite",
+        "ddp.10.sqlite",
+    ]
+    # Names that differ only in zero padding keep a stable order.
+    padded = common.sort_paths(
+        [pathlib.Path("t.1.json"), pathlib.Path("t.01.json")]
+    )
+    assert [path.name for path in padded] == ["t.01.json", "t.1.json"]
+
+
+def test_fallback_positions_count_ten_after_nine() -> None:
+    paths = [pathlib.Path(f"ddp.{rank}.sqlite") for rank in (10, 2, 0, 9, 1)]
+    positions = common.fallback_positions(paths)
+    assert {path.name: index for path, index in positions.items()} == {
+        "ddp.0.sqlite": 0,
+        "ddp.1.sqlite": 1,
+        "ddp.2.sqlite": 2,
+        "ddp.9.sqlite": 3,
+        "ddp.10.sqlite": 4,
+    }

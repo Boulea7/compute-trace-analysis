@@ -176,6 +176,27 @@ def test_profiler_timestamp_in_filename_is_not_a_rank(
     assert tables["steps"]["rank"].unique().to_list() == [0]
 
 
+def test_numbered_shards_without_ranks_keep_their_order(
+    tmp_path: pathlib.Path,
+) -> None:
+    # nsys profile -o ddp.%q{RANK} style names: the number is no longer read
+    # as a rank, so the rank is the shard's position, which must count 10
+    # after 9 rather than after 1.
+    paths = [
+        _rank_trace(
+            tmp_path / f"ddp.{rank}.json",
+            t0_us=1_000.0 + rank,
+            rank=None,
+            device=rank,
+        )
+        for rank in range(12)
+    ]
+    kernels = _ingest(paths, tmp_path / "o")["kernels"]
+    pairs = kernels.select("rank", "device").unique().sort("rank")
+    assert pairs["rank"].to_list() == list(range(12))
+    assert pairs["device"].to_list() == list(range(12))
+
+
 def test_kernel_is_attributed_to_the_step_that_launched_it(
     tmp_path: pathlib.Path,
 ) -> None:

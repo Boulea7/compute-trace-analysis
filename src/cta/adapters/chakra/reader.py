@@ -273,8 +273,8 @@ class ChakraAdapter:
     ) -> dict[str, pathlib.Path]:
         """Converts the artifact's .et files to nodes/edges/traffic tables.
 
-        Each file's rank comes from its name, else from its index in sorted
-        path order.
+        Each file's rank comes from its name, else from its position when the
+        paths are sorted with numbers compared by value (``common.sort_paths``).
 
         Args:
             artifact: The Chakra .et artifact to read.
@@ -285,9 +285,8 @@ class ChakraAdapter:
             to their Parquet paths.
         """
         paths = sorted(artifact.paths)
-        ranks = [
-            common.infer_rank(path, index) for index, path in enumerate(paths)
-        ]
+        positions = common.fallback_positions(paths)
+        ranks = [common.infer_rank(path, positions[path]) for path in paths]
         columns = _parser.read_chakra([str(path) for path in paths], ranks)
         op_codes = columns["op_class"]
         n_nodes = len(op_codes)
@@ -520,8 +519,8 @@ class ChakraHostAdapter:
     ) -> dict[str, pathlib.Path]:
         """Converts the artifact's host ET files to nodes/edges/traffic tables.
 
-        Each file's rank comes from its name, else from its index in sorted
-        path order.
+        Each file's rank comes from its name, else from its position when the
+        paths are sorted with numbers compared by value (``common.sort_paths``).
 
         Args:
             artifact: The host execution trace artifact to read.
@@ -548,8 +547,9 @@ class ChakraHostAdapter:
         e_dst: list[int] = []
         e_kind: list[str] = []
 
-        for index, path in enumerate(sorted(artifact.paths)):
-            rank = common.infer_rank(path, index)
+        positions = common.fallback_positions(artifact.paths)
+        for path in sorted(artifact.paths):
+            rank = common.infer_rank(path, positions[path])
             payload = orjson.loads(path.read_bytes())
             first = len(n_id)
             for node in payload.get("nodes", ()):

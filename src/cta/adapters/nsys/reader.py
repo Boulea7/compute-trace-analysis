@@ -712,9 +712,10 @@ class NsysAdapter:
             RuntimeError: A report has neither ``nsys`` nor an SQLite export.
         """
         per_report: list[dict[str, pl.DataFrame]] = []
-        for report_index, path in enumerate(sorted(artifact.paths)):
+        positions = common.fallback_positions(artifact.paths)
+        for path in sorted(artifact.paths):
             db_path = _resolve_sqlite(path, out_dir)
-            rank = common.infer_rank(path, report_index)
+            rank = common.infer_rank(path, positions[path])
             per_report.append(_ingest_report(db_path, rank))
 
         def concat_reports(key: str, schema: pl.Schema) -> pl.DataFrame:
