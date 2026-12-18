@@ -710,7 +710,7 @@ class NcuAdapter:
         finding_rows: list[dict[str, Any]] = []
         next_id = 0
         for path in sorted(artifact.paths):
-            report_findings = []
+            report_findings: list[dict[str, Any]] = []
             if path.suffix.lower() in _REPORT_SUFFIXES:
                 try:
                     report_kernels, report_findings = _rows_from_report(path)

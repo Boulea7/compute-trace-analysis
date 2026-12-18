@@ -300,7 +300,7 @@ def test_real_nsight_python_report_with_metric_subset() -> None:
     assert kernels["stall_mem_pct"].is_null().all()
 
 
-def test_scaled_raw_units_and_short_rows():
+def test_scaled_raw_units_and_short_rows() -> None:
     header = [
         "Kernel Name",
         "smsp__cycles_elapsed.avg",
@@ -320,7 +320,7 @@ def test_scaled_raw_units_and_short_rows():
     assert reader._rows_from_wide_csv(["ID", "Kernel Name"], [["short"]]) == []
 
 
-def test_missing_rule_values():
+def test_missing_rule_values() -> None:
     row = reader._finding_row(
         0,
         "gemm",
@@ -334,7 +334,9 @@ def test_missing_rule_values():
     assert row["speedup_pct"] is None
 
 
-def test_findings_follow_kernels_across_files(tmp_path, monkeypatch):
+def test_findings_follow_kernels_across_files(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     csv_path = _write_ncu_csv(
         tmp_path / "a.csv",
         ["ID", "Kernel Name", "Duration"],
@@ -361,7 +363,9 @@ def test_findings_follow_kernels_across_files(tmp_path, monkeypatch):
     assert pl.read_parquet(tables["ncu_findings"])["kernel_id"].to_list() == [8]
 
 
-def test_converter_requests_base_units(monkeypatch, tmp_path):
+def test_converter_requests_base_units(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
     from unittest import mock
 
     convert = mock.Mock()
