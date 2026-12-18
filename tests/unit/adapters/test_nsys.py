@@ -2,7 +2,7 @@
 
 Small exports with the real Nsight Systems schema check how kernels are
 attributed to steps and NVTX scopes and how memsets and ranks are read; real
-GPULab captures check per-rank, multi-GPU and GPU-metrics reports.
+captures from GPU nodes check per-rank, multi-GPU and GPU-metrics reports.
 """
 
 from __future__ import annotations
@@ -198,7 +198,7 @@ def test_missing_step_markers_warns(tmp_path: pathlib.Path) -> None:
 
 @pytest.mark.skipif(
     not (REAL_DATA_DIR / "b" / "ranks_rank0.sqlite").exists(),
-    reason="real GPULab fixtures not present",
+    reason="real GPU capture fixtures not present",
 )
 def test_real_per_rank_and_multi_gpu_reports(tmp_path: pathlib.Path) -> None:
     rank_reports = [
@@ -225,7 +225,7 @@ def test_real_per_rank_and_multi_gpu_reports(tmp_path: pathlib.Path) -> None:
 
 @pytest.mark.skipif(
     not (REAL_DATA_DIR / "a_nsys" / "single_fp16_gpumetrics.sqlite").exists(),
-    reason="real GPULab fixtures not present",
+    reason="real GPU capture fixtures not present",
 )
 def test_real_gpu_metrics_keep_zero_samples_and_are_windowed(
     tmp_path: pathlib.Path,

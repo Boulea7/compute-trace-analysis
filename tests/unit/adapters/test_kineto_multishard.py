@@ -196,7 +196,7 @@ def test_analyze_reports_steps_per_rank_not_summed(
 
 @pytest.mark.skipif(
     not (REAL_DDP_KINETO_DIR / "trace_rank1.json.gz").exists(),
-    reason="real GPULab fixtures not present",
+    reason="real GPU capture fixtures not present",
 )
 def test_real_two_rank_ddp_traces(tmp_path: pathlib.Path) -> None:
     trace_paths = sorted(REAL_DDP_KINETO_DIR.glob("trace_rank*.json.gz"))

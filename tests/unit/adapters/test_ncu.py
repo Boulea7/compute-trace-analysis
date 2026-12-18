@@ -2,7 +2,7 @@
 
 Covers unit handling and null metrics in CSV exports, FLOP counting from
 achieved counters, roofline aggregation, and agreement between the `.ncu-rep`
-and CSV ingest paths on real GPULab captures.
+and CSV ingest paths on real captures from a GPU node.
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ NCU_RUN_DIR = REAL_DATA_DIR / "a"
 NSIGHT_PYTHON_RUN_DIR = REAL_DATA_DIR / "c"
 needs_real_fixtures = pytest.mark.skipif(
     not (NCU_RUN_DIR / "ncu_fp32.ncu-rep").exists(),
-    reason="real GPULab fixtures not present",
+    reason="real GPU capture fixtures not present",
 )
 
 FFMA_PER_CYCLE_METRIC = (
@@ -280,7 +280,7 @@ def test_real_report_exposes_ncu_guided_findings() -> None:
 
 @pytest.mark.skipif(
     not (NSIGHT_PYTHON_RUN_DIR / "nsp_ncu-output-gemm-0.ncu-rep").exists(),
-    reason="real GPULab fixtures not present",
+    reason="real GPU capture fixtures not present",
 )
 def test_real_nsight_python_report_with_metric_subset() -> None:
     """Reads a report collected through NVIDIA's nsight-python.
