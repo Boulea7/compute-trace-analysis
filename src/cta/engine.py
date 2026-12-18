@@ -288,14 +288,14 @@ def run_comparison(
                 "Use --allow-missing-gates / allow_missing_gates=True "
                 "to ignore."
             )
-        unevaluated = gating.unevaluated_gate_metrics(
+        unchecked = gating.unevaluated_gate_details(
             results, config.gates, labels
         )
-        if unevaluated and not config.allow_missing_gates:
+        if unchecked and not config.allow_missing_gates:
             raise ValueError(
-                f"Gate metrics without a change to check: {unevaluated} "
-                "(the report has no delta_pct value for them). "
-                "Use --allow-missing-gates / allow_missing_gates=True "
+                "Gate metrics without a change to check: "
+                + "; ".join(unchecked)
+                + ". Use --allow-missing-gates / allow_missing_gates=True "
                 "to ignore."
             )
         violations = gating.evaluate_gates(results, config.gates, labels)

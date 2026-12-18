@@ -81,6 +81,47 @@ def _hypothesis_stats(
     return (p_welch, p_mannwhitney, cohens_d, p_welch < alpha)
 
 
+def _change_pct(
+    baseline_values: list[float],
+    candidate_values: list[float],
+    baseline_mean: float,
+    candidate_mean: float,
+) -> float | None:
+    """Returns the candidate's change versus the baseline, in percent.
+
+    None when it is not a measured change: a side has no values, a mean
+    is not finite, the baseline is zero and the candidate is not (any
+    percentage would be infinite), or the result overflows. Two zero means
+    are no change.
+    """
+    if not baseline_values or not candidate_values:
+        return None
+    if not (math.isfinite(baseline_mean) and math.isfinite(candidate_mean)):
+        return None
+    if abs(baseline_mean) <= _NEAR_ZERO:
+        return 0.0 if abs(candidate_mean) <= _NEAR_ZERO else None
+    change_pct = (candidate_mean - baseline_mean) / baseline_mean * 100.0
+    return change_pct if math.isfinite(change_pct) else None
+
+
+def _ratio(
+    numerator: float, denominator: float, *, has_values: bool
+) -> float | None:
+    """Returns ``numerator / denominator`` for a speedup.
+
+    None without values on both sides, for non-finite input or output, or
+    for a zero denominator under a non-zero numerator; 1 when both are 0.
+    """
+    if not has_values:
+        return None
+    if not (math.isfinite(numerator) and math.isfinite(denominator)):
+        return None
+    if abs(denominator) <= _NEAR_ZERO:
+        return 1.0 if abs(numerator) <= _NEAR_ZERO else None
+    ratio = numerator / denominator
+    return ratio if math.isfinite(ratio) else None
+
+
 def _single_group_row(
     metric: str,
     unit: str,
@@ -116,25 +157,17 @@ def _pair_row(
     candidate_mean, candidate_std, candidate_ci95, candidate_median, _ = (
         _trial_summary(candidate_values)
     )
-    delta = candidate_mean - baseline_mean
-    delta_pct = (
-        (delta / baseline_mean * 100.0)
-        if abs(baseline_mean) > _NEAR_ZERO
-        else 0.0
+    has_values = bool(baseline_values) and bool(candidate_values)
+    # A group without values has a mean of 0, which is not a measurement.
+    delta = candidate_mean - baseline_mean if has_values else None
+    delta_pct = _change_pct(
+        baseline_values, candidate_values, baseline_mean, candidate_mean
     )
     # Direction-aware: a speedup above 1 means the candidate is better.
     if lower_is_better:
-        speedup = (
-            (baseline_mean / candidate_mean)
-            if abs(candidate_mean) > _NEAR_ZERO
-            else 1.0
-        )
+        speedup = _ratio(baseline_mean, candidate_mean, has_values=has_values)
     else:
-        speedup = (
-            (candidate_mean / baseline_mean)
-            if abs(baseline_mean) > _NEAR_ZERO
-            else 1.0
-        )
+        speedup = _ratio(candidate_mean, baseline_mean, has_values=has_values)
     p_welch, p_mannwhitney, cohens_d, is_significant = _hypothesis_stats(
         baseline_values, candidate_values, alpha
     )
@@ -164,20 +197,20 @@ def _multi_group_row(
     metric: str,
     unit: str,
     lower_is_better: bool,
-    baseline_mean: float,
     group_labels: list[str],
     group_trials: list[dict[str, list[float]]],
 ) -> dict[str, object]:
     """Builds the row of one metric across three or more groups."""
+    baseline_values = group_trials[0].get(metric, [])
+    baseline_mean = _trial_summary(baseline_values)[0]
     row: dict[str, object] = {"metric": metric, "unit": unit}
     for label, trials in zip(group_labels, group_trials, strict=True):
-        mean, std, _, _, _ = _trial_summary(trials.get(metric, []))
+        values = trials.get(metric, [])
+        mean, std, _, _, _ = _trial_summary(values)
         row[label] = mean
         row[f"{label}_std"] = std
-        row[f"{label}_delta_pct"] = (
-            ((mean - baseline_mean) / baseline_mean * 100.0)
-            if abs(baseline_mean) > _NEAR_ZERO
-            else 0.0
+        row[f"{label}_delta_pct"] = _change_pct(
+            baseline_values, values, baseline_mean, mean
         )
     row["lower_is_better"] = lower_is_better
     return row
@@ -243,6 +276,11 @@ def compare_scalar_metrics(
         - more groups: ``<label>``, ``<label>_std`` and
           ``<label>_delta_pct`` (versus the first group) per group.
 
+        A group without values for a metric gets a mean of 0. The changes
+        (``delta``, ``delta_pct``, ``<label>_delta_pct``, ``speedup``) are
+        then null, and so are percentages and ratios over a zero baseline
+        unless both sides are 0, which is no change.
+
         The last column, ``lower_is_better``, is each metric's declared
         direction; regression gates read it. Without rows, an empty frame
         with ``metric`` and ``unit`` columns.
@@ -282,20 +320,27 @@ def compare_scalar_metrics(
                 )
             )
         else:
-            baseline_mean = _trial_summary(baseline_values)[0]
             rows.append(
                 _multi_group_row(
-                    metric,
-                    unit,
-                    lower_is_better,
-                    baseline_mean,
-                    group_labels,
-                    group_trials,
+                    metric, unit, lower_is_better, group_labels, group_trials
                 )
             )
 
-    return (
-        pl.DataFrame(rows) if rows else pl.DataFrame({"metric": [], "unit": []})
+    if not rows:
+        return pl.DataFrame({"metric": [], "unit": []})
+    # Columns that may be null in every row would otherwise get the Null
+    # type, and Polars infers types from the first 100 rows only, so 100
+    # nulls followed by a number would fail.
+    nullable = {"delta", "delta_pct", "speedup", "p_welch"}
+    nullable |= {"p_mannwhitney", "cohens_d"}
+    if len(group_labels) > 2:
+        nullable |= {f"{label}_delta_pct" for label in group_labels}
+    return pl.DataFrame(
+        rows,
+        schema_overrides={
+            column: pl.Float64 for column in rows[0] if column in nullable
+        },
+        infer_schema_length=None,
     )
 
 

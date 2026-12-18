@@ -166,8 +166,9 @@ def _delta_columns(
     Pair summaries have one ``delta_pct`` column; summaries of three or more
     groups have a ``<label>_delta_pct`` column per group, versus the first.
     With labels, the candidates' columns are found by name, so the
-    baseline's own column (always 0) is never read. Without labels, every
-    ``*_delta_pct`` column is used; the baseline's cannot fail a gate.
+    baseline's own column (0, or null without values) is never read.
+    Without labels, every ``*_delta_pct`` column is used; the baseline's
+    cannot fail a gate.
 
     Returns:
         The pairs, in group order; the label is None when unknown. Empty
@@ -198,18 +199,64 @@ def _delta_columns(
     return []
 
 
+# Why a gate could not be checked, for a summary without a change column.
+_NO_CHANGE_COLUMN = "the summary has no change column"
+
+# Means closer to zero than this count as zero (as in ``stats``).
+_NEAR_ZERO = 1e-12
+
+
+def _null_reason(
+    row: dict[str, object],
+    column: str,
+    value: object,
+    group_labels: Sequence[str] | None,
+) -> str:
+    """Explains why a summary row has no change to gate in a column.
+
+    A group without values has a mean of 0 in the summary, so the means
+    tell the cases apart: a non-zero baseline over a zero candidate means
+    the candidate has no values, and a zero baseline under a non-zero
+    candidate means the change in percent is undefined.
+    """
+    if value is not None:
+        return "its change is NaN"
+    if column == "delta_pct":
+        baseline, candidate = row.get("baseline"), row.get("candidate")
+    elif group_labels:
+        baseline = row.get(group_labels[0])
+        candidate = row.get(column.removesuffix("_delta_pct"))
+    else:
+        baseline = candidate = None
+    if not isinstance(baseline, float) or not isinstance(candidate, float):
+        return "its change is null"
+    baseline_is_zero = abs(baseline) <= _NEAR_ZERO
+    candidate_is_zero = abs(candidate) <= _NEAR_ZERO
+    if not baseline_is_zero and candidate_is_zero:
+        return "the candidate has no values for it"
+    if baseline_is_zero and not candidate_is_zero:
+        return (
+            "the baseline is 0 or has no values for it, so a change in "
+            "percent is undefined"
+        )
+    if baseline_is_zero:
+        return "a group has no values for it"
+    return "its change is not a finite number"
+
+
 def _gate_cells(
     aspects: dict[str, models.AspectResult],
     gates: dict[str, float],
     group_labels: Sequence[str] | None,
-) -> Iterator[tuple[str, str, str | None, float | None, bool]]:
+) -> Iterator[tuple[str, str, str | None, float | None, str | None]]:
     """Yields every gated value of every summary row.
 
-    Each item is ``(aspect, metric, candidate, regression, has_change)``.
-    The regression is the change in percent, with its sign flipped for
-    higher-is-better metrics so that a positive value is always worse; it
-    is None for a null or NaN change. A summary without any change column
-    yields one item per gated row with ``has_change`` False.
+    Each item is ``(aspect, metric, candidate, regression, reason)``. The
+    regression is the change in percent, with its sign flipped for
+    higher-is-better metrics so that a positive value is always worse.
+    When there is no change to check, it is None and the reason says why;
+    a summary without any change column yields one such item per gated
+    row, with ``_NO_CHANGE_COLUMN`` as the reason.
     """
     for aspect_name, result in aspects.items():
         summary = result.summary
@@ -221,16 +268,50 @@ def _gate_cells(
             if metric not in gates:
                 continue
             if not delta_columns:
-                yield aspect_name, metric, None, None, False
+                yield aspect_name, metric, None, None, _NO_CHANGE_COLUMN
                 continue
             sign = 1.0 if _row_lower_is_better(row) else -1.0
             for candidate, column in delta_columns:
                 value = row[column]
                 if value is None or math.isnan(float(value)):
-                    yield aspect_name, metric, candidate, None, True
+                    reason = _null_reason(row, column, value, group_labels)
+                    yield aspect_name, metric, candidate, None, reason
                 else:
                     regression_pct = sign * float(value)
-                    yield aspect_name, metric, candidate, regression_pct, True
+                    yield aspect_name, metric, candidate, regression_pct, None
+
+
+def _unchecked_gates(
+    aspects: dict[str, models.AspectResult],
+    gates: dict[str, float],
+    group_labels: Sequence[str] | None,
+) -> list[tuple[str, str]]:
+    """Lists every gate that could not be checked, with a description.
+
+    Returns:
+        ``(metric, description)`` pairs, sorted. A summary without a change
+        column (say, a per-group table that also lists the metric) only
+        counts when no other aspect checked the metric.
+    """
+    checked: set[str] = set()
+    unchecked: list[tuple[str, str, str]] = []
+    for aspect_name, metric, candidate, regression_pct, reason in _gate_cells(
+        aspects, gates, group_labels
+    ):
+        if regression_pct is not None:
+            checked.add(metric)
+            continue
+        where = (
+            aspect_name if candidate is None else f"{aspect_name}, {candidate}"
+        )
+        unchecked.append(
+            (metric, f"'{metric}' ({where}): {reason}", reason or "")
+        )
+    return sorted(
+        (metric, description)
+        for metric, description, reason in unchecked
+        if reason != _NO_CHANGE_COLUMN or metric not in checked
+    )
 
 
 def unevaluated_gate_metrics(
@@ -240,9 +321,10 @@ def unevaluated_gate_metrics(
 ) -> list[str]:
     """Returns the gate metrics that are reported but could not be checked.
 
-    A gate is unchecked when a candidate's change is null or NaN, or when
-    the only summaries that report the metric have no change column. Such
-    a gate would otherwise pass without ever being tested.
+    A gate is unchecked when a candidate's change is null or NaN (a group
+    has no values for the metric, or the baseline is 0 and the candidate
+    is not), or when the only summaries that report the metric have no
+    change column. Such a gate would otherwise pass without being tested.
 
     Args:
         aspects: Aspect results keyed by aspect name.
@@ -253,21 +335,32 @@ def unevaluated_gate_metrics(
     Returns:
         The unchecked gate metrics, sorted.
     """
-    null_change: set[str] = set()
-    without_change: set[str] = set()
-    checked: set[str] = set()
-    for _, metric, _, regression_pct, has_change in _gate_cells(
-        aspects, gates, group_labels
-    ):
-        if regression_pct is not None:
-            checked.add(metric)
-        elif has_change:
-            null_change.add(metric)
-        else:
-            without_change.add(metric)
-    # A summary without a change column (say, a per-group table that also
-    # lists the metric) only matters when no other aspect checked it.
-    return sorted(null_change | (without_change - checked))
+    return sorted(
+        {metric for metric, _ in _unchecked_gates(aspects, gates, group_labels)}
+    )
+
+
+def unevaluated_gate_details(
+    aspects: dict[str, models.AspectResult],
+    gates: dict[str, float],
+    group_labels: Sequence[str] | None = None,
+) -> list[str]:
+    """Describes each gate check that ``unevaluated_gate_metrics`` counts.
+
+    Args:
+        aspects: Aspect results keyed by aspect name.
+        gates: Regression gates keyed by metric name.
+        group_labels: Labels of the compared groups, baseline first; None
+            when unknown.
+
+    Returns:
+        One line per unchecked (metric, aspect, candidate), sorted, such as
+        ``"'m' (latency, c1): the candidate has no values for it"``.
+    """
+    return [
+        description
+        for _, description in _unchecked_gates(aspects, gates, group_labels)
+    ]
 
 
 def evaluate_gates(

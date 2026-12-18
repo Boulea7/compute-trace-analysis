@@ -314,3 +314,168 @@ def test_pair_labels_never_collide() -> None:
         [("m", "x", True)], ["metric", "metric"], [{"m": [1.0]}, {"m": [2.0]}]
     )
     assert summary["delta_pct"].to_list() == pytest.approx([100.0])
+
+
+# Issue #60: a zero baseline, or a group without values, is not a change.
+
+
+def _compare(
+    trials: list[dict[str, list[float]]],
+    lower_is_better: bool = True,
+    labels: list[str] | None = None,
+) -> dict[str, models.AspectResult]:
+    """Compares metric ``m`` across groups with ``compare_scalar_metrics``."""
+    labels = labels or ["base", "cand", "c2"][: len(trials)]
+    summary = stats.compare_scalar_metrics(
+        [("m", "x", lower_is_better)], labels, trials
+    )
+    return _aspects(summary)
+
+
+@pytest.mark.parametrize("lower_is_better", [True, False])
+@pytest.mark.parametrize(
+    ("trials", "reason"),
+    [
+        ([{"m": [0.0]}, {"m": [50.0]}], "baseline is 0"),
+        ([{"m": [10.0]}, {}], "candidate has no values"),
+        ([{}, {"m": [10.0]}], "baseline is 0 or has no values"),
+    ],
+)
+def test_undefined_change_is_unchecked_not_passed(
+    trials: list[dict[str, list[float]]], reason: str, lower_is_better: bool
+) -> None:
+    aspects = _compare(trials, lower_is_better)
+    row = aspects["lat"].summary.row(0, named=True)
+    assert row["delta_pct"] is None
+    labels = ["base", "cand"]
+    assert gating.evaluate_gates(aspects, {"m": 5.0}, labels) == []
+    assert gating.unevaluated_gate_metrics(aspects, {"m": 5.0}, labels) == ["m"]
+    (detail,) = gating.unevaluated_gate_details(aspects, {"m": 5.0}, labels)
+    assert detail.startswith("'m' (lat, cand): ")
+    assert reason in detail
+
+
+def test_zero_to_zero_is_no_change() -> None:
+    aspects = _compare([{"m": [0.0]}, {"m": [0.0]}])
+    row = aspects["lat"].summary.row(0, named=True)
+    assert row["delta_pct"] == 0.0
+    assert row["speedup"] == 1.0
+    assert row["delta"] == 0.0
+    assert gating.unevaluated_gate_metrics(aspects, {"m": 5.0}) == []
+    assert gating.evaluate_gates(aspects, {"m": 5.0}) == []
+
+
+@pytest.mark.parametrize(
+    ("trials", "lower_is_better", "speedup"),
+    [
+        ([{"m": [10.0]}, {"m": [0.0]}], True, None),
+        ([{"m": [0.0]}, {"m": [10.0]}], False, None),
+        ([{"m": [0.0]}, {"m": [50.0]}], True, 0.0),
+        ([{"m": [10.0]}, {}], True, None),
+        ([{"m": [10.0]}, {"m": [5.0]}], True, 2.0),
+        ([{"m": [10.0]}, {"m": [5.0]}], False, 0.5),
+    ],
+)
+def test_speedup_is_null_when_undefined(
+    trials: list[dict[str, list[float]]],
+    lower_is_better: bool,
+    speedup: float | None,
+) -> None:
+    row = _compare(trials, lower_is_better)["lat"].summary.row(0, named=True)
+    assert row["speedup"] == (
+        None if speedup is None else pytest.approx(speedup)
+    )
+
+
+def test_measured_drop_to_zero_is_still_gated() -> None:
+    # A candidate that measured 0 is a real -100%, unlike one with no values.
+    aspects = _compare([{"m": [10.0]}, {"m": [0.0]}], lower_is_better=False)
+    (violation,) = gating.evaluate_gates(aspects, {"m": 5.0})
+    assert violation.observed_pct == pytest.approx(100.0)
+
+
+def test_three_groups_with_a_candidate_lacking_the_metric() -> None:
+    labels = ["base", "c1", "c2"]
+    aspects = _compare([{"m": [10.0]}, {}, {"m": [20.0]}], labels=labels)
+    row = aspects["lat"].summary.row(0, named=True)
+    assert row["base_delta_pct"] == 0.0
+    assert row["c1_delta_pct"] is None
+    assert row["c2_delta_pct"] == pytest.approx(100.0)
+    assert gating.unevaluated_gate_metrics(aspects, {"m": 5.0}, labels) == ["m"]
+    assert gating.unevaluated_gate_details(aspects, {"m": 5.0}, labels) == [
+        "'m' (lat, c1): the candidate has no values for it"
+    ]
+    # The other candidate is still gated.
+    violations = gating.evaluate_gates(aspects, {"m": 5.0}, labels)
+    assert [v.candidate for v in violations] == ["c2"]
+
+
+def test_three_groups_without_baseline_values() -> None:
+    aspects = _compare([{}, {"m": [1.0]}, {"m": [2.0]}], labels=["b", "x", "y"])
+    row = aspects["lat"].summary.row(0, named=True)
+    assert [row["b_delta_pct"], row["x_delta_pct"], row["y_delta_pct"]] == [
+        None,
+        None,
+        None,
+    ]
+
+
+def test_generic_reasons() -> None:
+    assert gating.unevaluated_gate_details(
+        _aspects(_pair("m", None)), {"m": 5.0}
+    ) == ["'m' (lat): its change is null"]
+    assert gating.unevaluated_gate_details(
+        _aspects(_pair("m", math.nan)), {"m": 5.0}
+    ) == ["'m' (lat): its change is NaN"]
+    table = models.AspectResult(
+        "table", "Table", pl.DataFrame({"metric": ["m"], "unit": ["x"]})
+    )
+    assert gating.unevaluated_gate_details({"table": table}, {"m": 5.0}) == [
+        "'m' (table): the summary has no change column"
+    ]
+
+
+@pytest.mark.parametrize(
+    "trials",
+    [
+        [{"m": [math.nan]}, {"m": [math.nan]}],
+        [{"m": [10.0]}, {"m": [math.nan]}],
+        [{"m": [1e-11]}, {"m": [1e300]}],
+    ],
+)
+def test_non_finite_means_give_no_change(
+    trials: list[dict[str, list[float]]],
+) -> None:
+    aspects = _compare(trials)
+    row = aspects["lat"].summary.row(0, named=True)
+    assert row["delta_pct"] is None
+    assert gating.unevaluated_gate_metrics(aspects, {"m": 5.0}) == ["m"]
+    if any(math.isnan(group["m"][0]) for group in trials):
+        assert row["speedup"] is None
+
+
+@pytest.mark.parametrize("labels", [["a", "b"], ["a", "b", "c"]])
+def test_all_null_changes_keep_a_float_type(labels: list[str]) -> None:
+    trials: list[dict[str, list[float]]] = [{"m": [1.0]}] + [
+        {} for _ in labels[1:]
+    ]
+    summary = stats.compare_scalar_metrics([("m", "x", True)], labels, trials)
+    change_columns = (
+        ["delta", "delta_pct", "speedup"]
+        if len(labels) == 2
+        else [f"{label}_delta_pct" for label in labels]
+    )
+    for column in change_columns:
+        assert summary.schema[column] == pl.Float64
+
+
+def test_many_null_changes_before_a_number() -> None:
+    metrics = [(f"m{i:03d}", "x", True) for i in range(151)]
+    baseline = {name: [0.0] for name, _, _ in metrics}
+    candidate = {name: [1.0] for name, _, _ in metrics}
+    baseline["m150"] = [2.0]
+    summary = stats.compare_scalar_metrics(
+        metrics, ["a", "b"], [baseline, candidate]
+    )
+    assert summary["delta_pct"].null_count() == 150
+    assert summary["delta_pct"][-1] == pytest.approx(-50.0)
