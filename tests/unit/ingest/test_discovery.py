@@ -123,3 +123,33 @@ def test_write_tables(tmp_path: pathlib.Path) -> None:
 
     df_read = pl.read_parquet(result["metrics"])
     assert df_read["metric"].to_list() == ["latency", "throughput"]
+
+
+def test_directory_skips_ncu_csv_exports_next_to_their_report(
+    tmp_path: pathlib.Path,
+) -> None:
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "gemm.ncu-rep").write_bytes(b"")
+    header = '"ID","Kernel Name","gpu__time_duration.sum"\n'
+    for name in (
+        "gemm.csv",
+        "gemm_raw.csv",
+        "gemm-details.csv",
+        "gemm.page.csv",
+        "gemmx.csv",
+        "other_raw.csv",
+    ):
+        (run_dir / name).write_text(header)
+    bundle = discovery.resolve_bundle(run_dir)
+    # Exports of gemm.ncu-rep are dropped; gemmx and other are other runs.
+    assert sorted(path.name for path in bundle.artifacts["ncu"].paths) == [
+        "gemm.ncu-rep",
+        "gemmx.csv",
+        "other_raw.csv",
+    ]
+    # A file list is read as given.
+    listed = discovery.resolve_bundle(
+        [run_dir / "gemm.ncu-rep", run_dir / "gemm_raw.csv"]
+    )
+    assert len(listed.artifacts["ncu"].paths) == 2

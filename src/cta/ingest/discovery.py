@@ -31,6 +31,9 @@ TrialSource = (
 )
 
 
+_NCU_REPORT_SUFFIXES = (".ncu-rep", ".ncu-repz")
+
+
 def detect_format(path: pathlib.Path) -> str | None:
     """Returns the trace format of a file, as recognised by the adapters.
 
@@ -69,7 +72,10 @@ def resolve_bundle(
     - A directory is searched recursively. A ``bundle.yaml``,
       ``bundle.yml`` or ``bundle.json`` in it is merged into the metadata
       (``metadata`` wins), and a ``.nsys-rep`` file is skipped when the
-      ``.sqlite`` export with the same stem is present.
+      ``.sqlite`` export with the same stem is present. An Nsight Compute
+      CSV export such as ``<stem>.csv`` or ``<stem>_raw.csv`` is skipped
+      when ``<stem>.ncu-rep`` or ``<stem>.ncu-repz`` is in the same
+      directory.
     - A string or path with glob characters (``*?[]``) that does not exist
       as a path is expanded recursively.
     - Any other iterable is taken as a list of trace files.
@@ -204,10 +210,55 @@ def _bundle_from_directory(
             and file_path.with_suffix("") in sqlite_stems
         )
     ]
+    # Prefer an Nsight Compute report over CSV exports of it: reading both
+    # counts every kernel once per file. Without ncu_report or the ncu CLI
+    # the adapter still falls back to the report's <stem>.csv.
+    ncu_report_stems = {
+        file_path.with_suffix("")
+        for file_path in files
+        if file_path.suffix.lower() in _NCU_REPORT_SUFFIXES
+    }
+    if ncu_report_stems:
+        files = [
+            file_path
+            for file_path in files
+            if not _is_ncu_csv_export(file_path, ncu_report_stems)
+        ]
     run_label = label or str(metadata.get("label", bundle_dir.name))
     return _bundle_from_files(
         files, run_id=bundle_dir.name, label=run_label, metadata=metadata
     )
+
+
+def _is_ncu_csv_export(
+    path: pathlib.Path, report_stems: set[pathlib.Path]
+) -> bool:
+    """Returns whether a file is an ncu CSV export of one of the reports.
+
+    Args:
+        path: A file found in the bundle directory.
+        report_stems: The reports' paths without their suffix.
+
+    Returns:
+        True for a CSV next to a report whose name is the report's stem,
+        or the stem followed by ``_``, ``-`` or ``.`` (``gemm.csv``,
+        ``gemm_raw.csv``, ``gemm-details.csv`` next to ``gemm.ncu-rep``),
+        that the ncu adapter detects.
+    """
+    if path.suffix.lower() != ".csv":
+        return False
+    stem = path.with_suffix("")
+    is_export = any(
+        stem.parent == report.parent
+        and (
+            stem.name == report.name
+            or stem.name.startswith(
+                tuple(report.name + separator for separator in "_-.")
+            )
+        )
+        for report in report_stems
+    )
+    return is_export and detect_format(path) == "ncu"
 
 
 def _bundle_from_files(
