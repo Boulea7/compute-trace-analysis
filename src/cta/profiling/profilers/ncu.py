@@ -31,7 +31,8 @@ class NcuProfiler:
 
     Options (``--opt key=value``):
         set: Nsight Compute metric set (default ``"full"``).
-        csv: If ``True``, emit raw CSV instead of ``.ncu-rep``.
+        csv: If ``True``, emit raw CSV in base units instead of
+            ``.ncu-rep``.
         kernel_name: Optional regex passed to ``--kernel-name``.
         launch_skip: Optional integer passed to ``--launch-skip``.
         launch_count: Optional integer passed to ``--launch-count``.
@@ -52,7 +53,19 @@ class NcuProfiler:
         cmd = [ncu_exe, "--set", metric_set]
         if ctx.options.get("csv"):
             csv_path = ctx.raw_dir / "report.csv"
-            cmd.extend(["--csv", "--page", "raw", "--log-file", str(csv_path)])
+            # Base units: otherwise ncu writes times and sizes as us, Mbyte
+            # and so on, and the reader depends on knowing each prefix.
+            cmd.extend(
+                [
+                    "--csv",
+                    "--page",
+                    "raw",
+                    "--print-units",
+                    "base",
+                    "--log-file",
+                    str(csv_path),
+                ]
+            )
         else:
             out_prefix = ctx.raw_dir / "report"
             cmd.extend(["--force-overwrite", "-o", str(out_prefix)])
