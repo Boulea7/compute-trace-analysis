@@ -362,9 +362,9 @@ def test_findings_follow_kernels_across_files(tmp_path, monkeypatch):
 
 
 def test_converter_requests_base_units(monkeypatch, tmp_path):
-    from unittest.mock import Mock
+    from unittest import mock
 
-    convert = Mock()
+    convert = mock.Mock()
     convert.return_value.stdout = "converted"
     monkeypatch.setattr(reader.shutil, "which", lambda _: "ncu")
     monkeypatch.setattr(reader.subprocess, "run", convert)

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Nsight Compute now scales prefixed counters correctly, handles incomplete CSV rows and null rule fields, and keeps findings linked to their kernels across files. Adapter 2.2 refreshes cached results (#20).
+
 - `cta compare` no longer compares the candidate with itself when two inputs have the same name, such as `baseline/run` and `candidate/run`, and `--labels` gives them different labels. `run_comparison` and manifests now reject groups that share an id (#8).
 - GOAL text: a `/*` inside a `//` or `#` comment no longer hides the rest of the file, and a line may hold several block comments (#28).
 
