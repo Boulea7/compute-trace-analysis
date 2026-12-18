@@ -493,7 +493,7 @@ def test_analyze_end_to_end_scope_depth_and_network_aspect(
 
 @pytest.mark.skipif(
     not REAL_JAX_DIR.exists(),
-    reason="real JAX fixtures (tests/data_real/f) not generated",
+    reason="real captures not fetched (python scripts/fetch_real_traces.py)",
 )
 def test_real_gpu_traces_two_h200(tmp_path: pathlib.Path) -> None:
     def ingest_profile_dir(source_dir: pathlib.Path) -> dict[str, pl.DataFrame]:

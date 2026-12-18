@@ -47,9 +47,11 @@ case "$MODE" in
     lint_and_types ;;
   test)
     lint_and_types
+    step "Fetch real captures" "$PY" scripts/fetch_real_traces.py
     step "Unit & Integration Tests (Pytest)" "$PY" -m pytest --cov=cta --cov-report=term-missing ;;
   core)
     lint_and_types
+    step "Fetch real captures" "$PY" scripts/fetch_real_traces.py
     step "Unit & Integration Tests (Pytest)" "$PY" -m pytest --cov=cta --cov-report=term-missing
     # The `core-install` job: the default install, with none of the optional packages.
     TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
@@ -81,6 +83,7 @@ PY
       ruff check src tests examples hatch_build.py
       ruff format --check src tests examples hatch_build.py
       mypy src tests examples
+      python scripts/fetch_real_traces.py
       pytest --cov=cta --cov-report=term-missing
     ' ;;
 esac

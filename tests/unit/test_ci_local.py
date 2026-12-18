@@ -34,6 +34,9 @@ def test_the_test_job_commands_are_the_ones_ci_runs() -> None:
     for command in ci:
         if command.startswith(("ruff", "mypy", "pytest")):
             assert command in local, f"ci-local.sh does not run: {command}"
+        if command.startswith("python scripts/"):
+            local_form = '"$PY" ' + command.removeprefix("python ")
+            assert local_form in script, f"ci-local.sh does not run: {command}"
 
 
 def test_the_core_install_checks_are_the_ones_ci_runs() -> None:

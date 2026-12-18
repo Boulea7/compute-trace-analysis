@@ -45,6 +45,7 @@ cta_profiles/
 tests/data_real/
 scripts/*
 !scripts/e2e/
+!scripts/fetch_real_traces.py
 
 # Large binary profiler captures and trace dumps (never commit)
 *.nsys-rep

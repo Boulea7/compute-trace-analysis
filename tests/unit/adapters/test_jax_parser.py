@@ -629,7 +629,7 @@ def test_xplane_and_pftrace_proto_edge_cases(tmp_path: pathlib.Path) -> None:
 
 @pytest.mark.skipif(
     not REAL_JAX_DIR.exists(),
-    reason="real JAX fixtures (tests/data_real/f) not generated",
+    reason="real captures not fetched (python scripts/fetch_real_traces.py)",
 )
 def test_real_h200_fixtures_match_python_golden_across_json_and_xplane(
     tmp_path: pathlib.Path,
