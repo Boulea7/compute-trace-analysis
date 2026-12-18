@@ -1,0 +1,74 @@
+{
+  "dataset": "cabhinaba/compute-trace-analysis-traces",
+  "revision": "406df41e32a0195d383c01dac16a9b12e93622e1",
+  "files": {
+    "a/ncu_fp16.ncu-rep": {
+      "bytes": 70213871,
+      "sha256": "7ec0d144805e00b24f6e75ffb98e3ecd06bc5fa514761990c26ace7a5cdab451"
+    },
+    "a/ncu_fp16_details.csv": {
+      "bytes": 1192145,
+      "sha256": "bde7da64c8c46db4a58d81790a7956d291de654440c6097d6a95aa17d7741878"
+    },
+    "a/ncu_fp16_raw.csv": {
+      "bytes": 566305,
+      "sha256": "dfdaed52133d73a6aa9c91a4a4bf9b148923937f1d9c57db842ae4c081610d1d"
+    },
+    "a/ncu_fp32.ncu-rep": {
+      "bytes": 94667354,
+      "sha256": "63ef97bb9f8c58022c27cd42850f50de00ee22c684d6c0a4e09b3f66b381cc1c"
+    },
+    "a/ncu_fp32_details.csv": {
+      "bytes": 1245893,
+      "sha256": "ffad5e1f22ceb6e85bb84e377551bd12df5284c73e19a4019d47b368f794e07d"
+    },
+    "a/ncu_fp32_raw.csv": {
+      "bytes": 564538,
+      "sha256": "0121ad2805d3224aa60dc61dc6acb20e2423e9f03599dc8e1ae4fac9b35c2cc0"
+    },
+    "c/nsp_ncu-output-gemm-0.ncu-rep": {
+      "bytes": 14135242,
+      "sha256": "879332f3787b14a29f430f34c3307207732d9aa0bed9478234962db7bb65d776"
+    },
+    "e/kineto/trace_rank0.json.gz": {
+      "bytes": 129643,
+      "sha256": "fc50ba5ac116df2875f8546095db0bd4c1ec8cf286552cbe4a4fa23be5915b3f"
+    },
+    "e/kineto/trace_rank1.json.gz": {
+      "bytes": 129572,
+      "sha256": "d9f7dbd550ff387daeb6d4c3fc11fc6661d8f816e00ca1de0358d88751395798"
+    },
+    "f/annotated/plugins/profile/2026_11_12_05_44_16/34ed0ceea7da.trace.json.gz": {
+      "bytes": 4369412,
+      "sha256": "28608bcce06c9252b591baab410715facf4cd7b2c2df253084b4177705522900"
+    },
+    "f/annotated/plugins/profile/2026_11_12_05_44_16/34ed0ceea7da.xplane.pb": {
+      "bytes": 6552744,
+      "sha256": "62e071964cfa3ccdf14ae48188715ef43c6a023b2195a359daa0e9afec20ab00"
+    },
+    "f/annotated/plugins/profile/2026_11_12_05_44_16/perfetto_trace.json.gz": {
+      "bytes": 3644335,
+      "sha256": "5ede85295a054f3209af7ee23ae91164a8a35c8fec9faa8c099e2c011e50cc53"
+    },
+    "f/plain/plugins/profile/2026_11_12_05_44_30/34ed0ceea7da.trace.json.gz": {
+      "bytes": 4370213,
+      "sha256": "4f1c5511d3edf4bb38df1db254e0444cc8b3d6d9a226d1f47fb54e676df3c651"
+    },
+    "f/plain/plugins/profile/2026_11_12_05_44_30/34ed0ceea7da.xplane.pb": {
+      "bytes": 6541288,
+      "sha256": "f8edba0ee0ff1d0ac3a138ba1053c0e697c451f21f04ffa8106ad4919ca8ac58"
+    },
+    "f/plain/plugins/profile/2026_11_12_05_44_30/perfetto_trace.json.gz": {
+      "bytes": 3646549,
+      "sha256": "fcec1d87eb2d73c2365e0271e5770b7eadf652c0cd2d091ace44a0dc62ffc386"
+    },
+    "f/xplane_only/plugins/profile/2026_11_12_05_44_44/34ed0ceea7da.trace.json.gz": {
+      "bytes": 4370443,
+      "sha256": "6a7d95a53ee234d233d9c864e894200789e06e2e946c17ff11041b8feb4e4ac3"
+    },
+    "f/xplane_only/plugins/profile/2026_11_12_05_44_44/34ed0ceea7da.xplane.pb": {
+      "bytes": 6544500,
+      "sha256": "95df3d1b828a91455a4001325506cfceed0a08997367ec79384b3d1690e078f5"
+    }
+  }
+}

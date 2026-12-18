@@ -36,6 +36,15 @@ jobs:
       - name: Typecheck (Mypy)
         run: mypy src tests examples
 
+      - name: Cache real captures
+        uses: actions/cache@v4
+        with:
+          path: tests/data_real
+          key: real-traces-${{ hashFiles('tests/real_traces.json') }}
+
+      - name: Fetch real captures
+        run: python scripts/fetch_real_traces.py
+
       - name: Unit & Integration Tests (Pytest)
         run: pytest --cov=cta --cov-report=term-missing
 

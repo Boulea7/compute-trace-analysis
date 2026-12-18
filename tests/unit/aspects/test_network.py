@@ -320,7 +320,7 @@ def test_aspect_compares_two_apis(tmp_path: pathlib.Path) -> None:
 
 @pytest.mark.skipif(
     not (REAL_DDP_KINETO_DIR / "trace_rank1.json.gz").exists(),
-    reason="real GPU capture fixtures not present",
+    reason="real captures not fetched (python scripts/fetch_real_traces.py)",
 )
 def test_real_ddp_traces_have_sized_collectives(tmp_path: pathlib.Path) -> None:
     artifact = models.TraceArtifact(

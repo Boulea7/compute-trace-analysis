@@ -112,6 +112,8 @@ Before pushing, run the same checks as CI:
 ./ci-local.sh --install-hook   # run it automatically before every git push
 ```
 
+Some tests read real profiler captures (Nsight Compute, Kineto, JAX) that are too large for git. They are kept in the Hugging Face dataset [cabhinaba/compute-trace-analysis-traces](https://huggingface.co/datasets/cabhinaba/compute-trace-analysis-traces). `python scripts/fetch_real_traces.py` downloads them into `tests/data_real/` (about 220 MB) and checks each file against the SHA-256 in `tests/real_traces.json`; `ci-local.sh` and CI run it before the tests. Without them those tests are skipped.
+
 Add a test for a change in behaviour and a line under "Unreleased" in `CHANGELOG.md`. Cython extensions under `src/cta/` are compiled by `pip install`; rebuild with `pip install -e .` after changing `.pyx` files.
 
 ## Contributors
