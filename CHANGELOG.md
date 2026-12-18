@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Regression gates check what they say (#9):
+  - A negative gate such as `throughput_per_s:-10%` used to pass a 20% throughput drop and fail a 20% gain. The sign of a gate is now ignored, and its size is how much worse the metric may get.
+  - Gates take each metric's direction from the aspect that reports it, so a drop in `busbw_GBps|...`, `gpu_busy_pct`, `comm_overlap_pct`, `weighted_sm_pct`, `fusion_ratio_pct`, `mean_slack_us` and the other higher-is-better metrics now counts as a regression. Before, a 50% drop in any of them passed a `+5%` gate. This also flips `total_steps`, `world_size`, `unique_kernels`, `unique_functions`, `median_msg_kb`, `p95_msg_kb` and `max_msg_kb`, which their aspects declare higher-is-better.
+  - With three or more groups no gate was checked, so `cta compare` exited 0 whatever the candidates did. Each candidate is now checked against the baseline, and `GateViolation.candidate` names the one that failed.
+  - A gate on a metric whose change is null or NaN, or that only appears in a summary with no change column, is an error unless `--allow-missing-gates` is set. It used to count as no change. A NaN or infinite threshold is rejected.
+  - Summaries made by `stats.compare_scalar_metrics` end in a `lower_is_better` column. It is in JSON and CSV exports and hidden in the terminal and Markdown. Custom aspects that build their own summaries can add it; without it the direction is guessed from the metric name, as before.
+  - Group labels that would give two summary columns the same name, such as `a` next to `a_std` or a group called `metric`, are now an error. They used to overwrite one another silently.
 - `cta compare` no longer compares the candidate with itself when two inputs have the same name, such as `baseline/run` and `candidate/run`, and `--labels` gives them different labels. `run_comparison` and manifests now reject groups that share an id (#8).
 - GOAL text: a `/*` inside a `//` or `#` comment no longer hides the rest of the file, and a line may hold several block comments (#28).
 - `energy`: energy per query is the whole run's energy divided by the whole run's query count. `--warmup-steps` and `--max-steps` used to cut the query count but not the energy, because the telemetry has no clock in common with the steps, so the result could be off by 10x or more. Peak power on a multi-device run is now the sum of each device's peak, so it can no longer be below average power. Energy is read from the counter's range, so a counter that starts above zero or samples out of time order no longer skew it (#18).

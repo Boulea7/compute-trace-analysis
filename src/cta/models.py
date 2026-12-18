@@ -83,12 +83,15 @@ class AnalysisConfig:
         warmup_steps: Number of leading steps to drop as warm-up.
         max_steps: Maximum number of steps to keep after warm-up; None keeps
             all of them.
-        gates: Regression gates: metric name -> allowed regression in percent.
+        gates: Regression gates: metric name -> allowed regression in
+            percent. The sign is ignored, and every candidate is checked
+            against the baseline.
+        allow_missing_gates: If True, gate metrics that no aspect reports,
+            or that have no change to check, are ignored instead of raising
+            an error.
         collective_algorithm: Collective algorithm assumed when estimating the
             expected traffic of collectives (``"ring"`` by default).
         alpha: Significance level of the hypothesis tests.
-        allow_missing_gates: If True, gate metrics that no aspect reports are
-            ignored instead of raising an error.
         plots: Declarative plot specs (the manifest's ``plots:`` list).
         ranks: Analyse only these ranks; None analyses all of them.
         devices: Analyse only kernels on these GPU devices; None analyses all.
@@ -121,10 +124,14 @@ class GateViolation:
         metric: Name of the gated metric.
         aspect: Name of the aspect that reported the metric.
         observed_pct: Observed regression in percent. For higher-is-better
-            metrics the sign of the change is flipped, so a positive value
-            is always a regression.
-        threshold_pct: The gate's threshold in percent.
+            metrics (``lower_is_better`` False in the summary) the sign of
+            the change is flipped, so a positive value is always a
+            regression.
+        threshold_pct: The gate's threshold in percent, as configured; its
+            magnitude is the allowed regression.
         message: Human-readable description of the failure.
+        candidate: Label of the candidate group that regressed; None when
+            the labels were not known.
     """
 
     metric: str
@@ -132,6 +139,7 @@ class GateViolation:
     observed_pct: float
     threshold_pct: float
     message: str
+    candidate: str | None = None
 
 
 @dataclasses.dataclass(slots=True, frozen=True)
@@ -166,7 +174,12 @@ class AspectResult:
     Attributes:
         name: Registered name of the aspect.
         title: Human-readable title of the aspect.
-        summary: Summary table (one row per metric or entity).
+        summary: Summary table (one row per metric or entity). Regression
+            gates read its ``metric``, ``delta_pct`` (or per-candidate
+            ``<label>_delta_pct``) and ``lower_is_better`` columns;
+            ``stats.compare_scalar_metrics`` writes all three. Without
+            ``lower_is_better``, a metric's direction is guessed from its
+            name.
         details: Additional tables keyed by table name.
         scalars: Scalar values per group label, keyed by name.
     """

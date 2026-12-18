@@ -13,11 +13,13 @@ import pathlib
 
 import polars as pl
 import pytest
+from rich import console as rich_console
 
 import cta
 from cta import gating
 from cta.analysis import alignment
 from cta.analysis import stats
+from cta.export import terminal
 from cta.ingest import cache
 
 
@@ -435,3 +437,111 @@ def test_compare_entity_tables_survives_an_empty_untyped_group() -> None:
     )
     assert diff["name"].to_list() == ["read"]
     assert diff["delta"].to_list() == [2.0]
+
+
+def test_three_group_comparison_fails_gates_per_candidate(
+    tmp_path: pathlib.Path,
+) -> None:
+    run_dirs = []
+    for name, latency_ms in [("base", 100.0), ("ok", 104.0), ("slow", 300.0)]:
+        run_dir = tmp_path / name
+        _write_mock_run(run_dir, [latency_ms])
+        run_dirs.append(run_dir)
+
+    report = cta.compare(
+        *run_dirs,
+        labels=["base", "ok", "slow"],
+        gates={"latency_ms": 10.0},
+        cache_dir=tmp_path / ".cache",
+    )
+    assert report.mode == "multi"
+    assert [v.candidate for v in report.violations] == ["slow"]
+    assert report.violations[0].observed_pct == pytest.approx(200.0)
+
+
+@cta.register_aspect(
+    "mock_table",
+    title="Mock Table",
+    required_formats=("mock_trace",),
+    default_enabled=False,
+)
+class _MockTableAspect:
+    """Aspect whose summary lists a metric without any change column.
+
+    Attributes:
+        name: The aspect name.
+        title: The human-readable aspect title.
+        required_formats: The trace formats the aspect needs.
+        any_of_formats: Whether the aspect needs only one of
+            `required_formats` rather than all of them.
+    """
+
+    name = "mock_table"
+    title = "Mock Table"
+    required_formats = ("mock_trace",)
+    any_of_formats = False
+
+    def run(
+        self,
+        groups: tuple[cta.TrialGroup, ...],
+        tables: dict[str, list[dict[str, pathlib.Path]]],
+        config: cta.AnalysisConfig,
+    ) -> cta.AspectResult:
+        """Returns a one-row summary with a metric and a unit only.
+
+        Args:
+            groups: The trial groups being compared; unused.
+            tables: Parquet paths per group and trial; unused.
+            config: The comparison settings; unused.
+
+        Returns:
+            The summary, without ``delta_pct``.
+        """
+        del groups, tables, config
+        return cta.AspectResult(
+            name=self.name,
+            title=self.title,
+            summary=pl.DataFrame({"metric": ["table_ms"], "unit": ["ms"]}),
+        )
+
+
+def test_gate_without_a_change_raises_unless_allowed(
+    tmp_path: pathlib.Path,
+) -> None:
+    _write_mock_run(tmp_path / "a", [100.0])
+    _write_mock_run(tmp_path / "b", [200.0])
+
+    def compare(allow_missing_gates: bool) -> cta.Report:
+        return cta.compare(
+            tmp_path / "a",
+            tmp_path / "b",
+            aspects=["mock_table"],
+            gates={"table_ms": 5.0},
+            allow_missing_gates=allow_missing_gates,
+            cache_dir=tmp_path / ".cache",
+        )
+
+    with pytest.raises(ValueError, match="without a change to check"):
+        compare(allow_missing_gates=False)
+    assert compare(allow_missing_gates=True).violations == []
+
+
+def test_exports_hide_direction_column_but_keep_it_in_data(
+    tmp_path: pathlib.Path,
+) -> None:
+    _write_mock_run(tmp_path / "a", [100.0])
+    _write_mock_run(tmp_path / "b", [200.0])
+    report = cta.compare(
+        tmp_path / "a", tmp_path / "b", cache_dir=tmp_path / ".cache"
+    )
+    assert report.to_polars("mock_perf")["lower_is_better"].to_list() == [True]
+
+    out_dir = tmp_path / "out"
+    report.export(out_dir, formats=("markdown", "json"))
+    assert "lower_is_better" not in (out_dir / "report.md").read_text()
+    exported = json.loads((out_dir / "report.json").read_text())
+    assert exported["aspects"]["mock_perf"][0]["lower_is_better"] is True
+
+    console = rich_console.Console(record=True, width=200)
+    terminal.render_terminal_report(report, console=console)
+    assert "lower_is_better" not in console.export_text()
