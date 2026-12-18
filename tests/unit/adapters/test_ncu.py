@@ -7,7 +7,12 @@ and CSV ingest paths on real captures from a GPU node.
 
 from __future__ import annotations
 
+import csv
+import io
+import os
 import pathlib
+import re
+import shutil
 import tempfile
 
 import numpy as np
@@ -334,44 +339,84 @@ def test_missing_rule_values() -> None:
     assert row["speedup_pct"] is None
 
 
-def test_findings_follow_kernels_across_files(
-    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    csv_path = _write_ncu_csv(
-        tmp_path / "a.csv",
-        ["ID", "Kernel Name", "Duration"],
-        ["", "", "nsecond"],
-        ["7", "first", "123"],
-    )
-    report = tmp_path / "b.ncu-rep"
-    monkeypatch.setattr(
-        reader,
-        "_rows_from_report",
-        lambda _: (
-            [reader._kernel_row(0, "second", {})],
-            [reader._finding_row(0, "second", {})],
-        ),
-    )
+@needs_real_fixtures
+def test_real_reports_keep_kernel_ids_apart_across_files() -> None:
+    pytest.importorskip("ncu_report")
     artifact = models.TraceArtifact(
-        format="ncu", paths=(report, csv_path), world_size=1
+        format="ncu",
+        paths=(
+            NCU_RUN_DIR / "ncu_fp16.ncu-rep",
+            NCU_RUN_DIR / "ncu_fp32.ncu-rep",
+        ),
+        world_size=1,
     )
-    tables = reader.NcuAdapter().ingest(artifact, tmp_path)
-    assert pl.read_parquet(tables["ncu_kernels"])["kernel_id"].to_list() == [
-        7,
-        8,
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        table_paths = reader.NcuAdapter().ingest(
+            artifact, pathlib.Path(tmp_dir)
+        )
+        kernels = pl.read_parquet(table_paths["ncu_kernels"])
+        findings = pl.read_parquet(table_paths["ncu_findings"])
+    # 24 kernels in each report; both used to be numbered from 0.
+    assert kernels.height == kernels["kernel_id"].n_unique() == 48
+    # Every finding names the kernel its kernel_id points at.
+    joined = findings.join(
+        kernels.select("kernel_id", pl.col("name").alias("kernel_name")),
+        on="kernel_id",
+        how="left",
+    )
+    assert findings.height > kernels.height
+    assert joined.height == findings.height
+    assert (joined["name"] == joined["kernel_name"]).all()
+
+
+@needs_real_fixtures
+@pytest.mark.skipif(
+    not (shutil.which("ncu") or os.environ.get("NCU_PATH")),
+    reason="the ncu CLI is not on PATH",
+)
+def test_real_converter_reads_report_in_base_units() -> None:
+    pytest.importorskip("ncu_report")
+    report_path = NCU_RUN_DIR / "ncu_fp16.ncu-rep"
+    csv_text = reader._read_csv_text(report_path)
+    lines = list(csv.reader(io.StringIO(csv_text)))
+    header_index = next(
+        index for index, line in enumerate(lines) if "Kernel Name" in line
+    )
+    units = {unit for unit in lines[header_index + 1] if unit}
+    # Without --print-units base, this report has us, Kbyte, Mbyte, Ghz, ...
+    prefixed = {
+        unit
+        for unit in units
+        if unit in ("us", "ms") or re.match(r"[KMGT](byte|hz|cycle|inst)", unit)
+    }
+    assert not prefixed
+    from_cli = reader._rows_from_csv(csv_text)
+    from_report, _ = reader._rows_from_report(report_path)
+    assert len(from_cli) == len(from_report) == 24
+    # Base-unit CSVs print two decimals, so allow for rounding.
+    for column in ("duration_ns", "flops", "flops_tensor", "dram_bytes"):
+        np.testing.assert_allclose(
+            [
+                row[column] if row[column] is not None else -1
+                for row in from_cli
+            ],
+            [
+                row[column] if row[column] is not None else -1
+                for row in from_report
+            ],
+            rtol=2e-3,
+            atol=1e-6,
+            err_msg=column,
+        )
+
+
+@needs_real_fixtures
+def test_real_run_directory_reads_each_report_once() -> None:
+    from cta.ingest import discovery
+
+    # The directory also holds each report's raw and details CSV exports.
+    bundle = discovery.resolve_bundle(NCU_RUN_DIR)
+    assert sorted(path.name for path in bundle.artifacts["ncu"].paths) == [
+        "ncu_fp16.ncu-rep",
+        "ncu_fp32.ncu-rep",
     ]
-    assert pl.read_parquet(tables["ncu_findings"])["kernel_id"].to_list() == [8]
-
-
-def test_converter_requests_base_units(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
-) -> None:
-    from unittest import mock
-
-    convert = mock.Mock()
-    convert.return_value.stdout = "converted"
-    monkeypatch.setattr(reader.shutil, "which", lambda _: "ncu")
-    monkeypatch.setattr(reader.subprocess, "run", convert)
-    assert reader._read_csv_text(tmp_path / "sample.ncu-rep") == "converted"
-    args = convert.call_args.args[0]
-    assert args[args.index("--print-units") + 1] == "base"
