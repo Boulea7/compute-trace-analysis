@@ -245,7 +245,7 @@ def _decode(codes: np.ndarray, dictionary: list[str]) -> pl.Series:
     return pl.Series(dictionary, dtype=pl.String).gather(codes)
 
 
-@plugins.register_adapter("chakra", version="1.3")
+@plugins.register_adapter("chakra", version="1.4")
 class ChakraAdapter:
     """Reads Chakra .et protobuf execution traces (one file per rank).
 
@@ -255,7 +255,7 @@ class ChakraAdapter:
     """
 
     format_name = "chakra"
-    version = "1.3"
+    version = "1.4"
 
     def detect(self, path: pathlib.Path) -> bool:
         """Checks whether a file is a Chakra .et trace.
@@ -476,7 +476,7 @@ def _safe_duration_ns(value: Any, default_us: float = 1.0) -> int:
     return int(ns)
 
 
-@plugins.register_adapter("chakra_host", version="1.4")
+@plugins.register_adapter("chakra_host", version="1.5")
 class ChakraHostAdapter:
     """Reads host execution trace JSON files.
 
@@ -488,7 +488,7 @@ class ChakraHostAdapter:
     """
 
     format_name = "chakra_host"
-    version = "1.4"
+    version = "1.5"
 
     def detect(self, path: pathlib.Path) -> bool:
         """Checks whether a file is a host execution trace JSON file.

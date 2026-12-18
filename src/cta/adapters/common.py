@@ -18,7 +18,15 @@ import polars as pl
 from cta.adapters import _arrow
 from cta.ingest import cache
 
-_RANK_RE = re.compile(r"(?:rank[_.-]?|\.r?)(\d+)(?:\.[^.]+)+$", re.IGNORECASE)
+# A rank needs an explicit ``rank``/``.r`` prefix. A bare ``.<digits>`` is
+# often a timestamp (``worker0.<ns>.pt.trace.json``) or a version
+# (``llama3.1.nsys-rep``), so it only counts in Chakra's ``<name>.<rank>.et``,
+# and only up to 5 digits there, so a date such as ``trace.20250101.et`` does
+# not become a world size of 20 million.
+_RANK_RE = re.compile(r"(?:rank[_.-]?|\.r)(\d+)(?:\.[^.]+)+$", re.IGNORECASE)
+_ET_RANK_RE = re.compile(r"\.(\d{1,5})\.et$", re.IGNORECASE)
+# Ranks are stored as Int32.
+_MAX_RANK = 2**31 - 1
 
 
 def peek_text(path: pathlib.Path, max_bytes: int = 8192) -> str:
@@ -50,17 +58,25 @@ def write_tables(
 def infer_rank(path: pathlib.Path, fallback: int) -> int:
     """Returns the rank encoded in a per-rank trace file name.
 
-    Recognises names such as ``..._rank3.sqlite`` or ``trace.r3.json``.
+    Recognises names such as ``..._rank3.sqlite``, ``trace.rank3.et``,
+    ``trace.r3.json`` and Chakra's ``trace.3.et``. Other dot-separated digits,
+    such as the timestamp in PyTorch Profiler's
+    ``<worker>.<timestamp_ns>.pt.trace.json`` or the version in
+    ``llama3.1.nsys-rep``, are not ranks.
 
     Args:
         path: The trace file.
-        fallback: Rank to return when the name encodes none.
+        fallback: Rank to return when the name encodes none, or encodes one
+            too large for the Int32 rank columns.
 
     Returns:
         The encoded rank, else ``fallback``.
     """
-    match = _RANK_RE.search(path.name)
-    return int(match.group(1)) if match else fallback
+    match = _RANK_RE.search(path.name) or _ET_RANK_RE.search(path.name)
+    if match is None:
+        return fallback
+    rank = int(match.group(1))
+    return rank if rank <= _MAX_RANK else fallback
 
 
 def strings_from_ends(ends: np.ndarray, byte_buf: np.ndarray) -> pl.Series:
