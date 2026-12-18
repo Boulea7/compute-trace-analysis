@@ -339,6 +339,7 @@ def test_nsys_ncu_trtexec_command_and_conversion(
     ncu_cmd = ncu_p.build_command(["./bench"], ncu_ctx)
     assert ncu_cmd[:3] == ["/opt/ncu", "--set", "roofline"]
     assert "--csv" in ncu_cmd
+    assert ncu_cmd[ncu_cmd.index("--print-units") + 1] == "base"
     assert "--kernel-name" in ncu_cmd
     assert ncu_cmd[-1] == "./bench"
 
