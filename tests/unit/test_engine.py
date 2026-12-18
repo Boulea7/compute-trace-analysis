@@ -545,3 +545,120 @@ def test_exports_hide_direction_column_but_keep_it_in_data(
     console = rich_console.Console(record=True, width=200)
     terminal.render_terminal_report(report, console=console)
     assert "lower_is_better" not in console.export_text()
+
+
+@cta.register_aspect(
+    "mock_sparse",
+    title="Mock Sparse",
+    required_formats=("mock_trace",),
+    default_enabled=False,
+)
+class _MockSparseAspect:
+    """Aspect that reports `sparse_ms` from fixed values per group label.
+
+    A label missing from `values` has no values for the metric.
+
+    Attributes:
+        name: The aspect name.
+        title: The human-readable aspect title.
+        required_formats: The trace formats the aspect needs.
+        any_of_formats: Whether the aspect needs only one of
+            `required_formats` rather than all of them.
+        values: Trial values of `sparse_ms` per group label.
+    """
+
+    name = "mock_sparse"
+    title = "Mock Sparse"
+    required_formats = ("mock_trace",)
+    any_of_formats = False
+    values: dict[str, list[float]] = {}
+
+    def run(
+        self,
+        groups: tuple[cta.TrialGroup, ...],
+        tables: dict[str, list[dict[str, pathlib.Path]]],
+        config: cta.AnalysisConfig,
+    ) -> cta.AspectResult:
+        """Compares `sparse_ms` across the groups.
+
+        Args:
+            groups: The trial groups being compared.
+            tables: Parquet paths per group and trial; unused.
+            config: The comparison settings; only `alpha` is used.
+
+        Returns:
+            The summary of `sparse_ms`.
+        """
+        del tables
+        labels = [group.label for group in groups]
+        trials = [
+            {"sparse_ms": self.values[label]} if label in self.values else {}
+            for label in labels
+        ]
+        summary = stats.compare_scalar_metrics(
+            [("sparse_ms", "ms", True)], labels, trials, alpha=config.alpha
+        )
+        return cta.AspectResult(
+            name=self.name, title=self.title, summary=summary
+        )
+
+
+def _compare_sparse(
+    tmp_path: pathlib.Path,
+    values: dict[str, list[float]],
+    labels: list[str],
+    allow_missing_gates: bool = False,
+) -> cta.Report:
+    """Compares one mock run per label with `mock_sparse` and a 5% gate."""
+    _MockSparseAspect.values = values
+    for label in labels:
+        if not (tmp_path / label).exists():
+            _write_mock_run(tmp_path / label, [100.0])
+    return cta.compare(
+        *[tmp_path / label for label in labels],
+        labels=labels,
+        aspects=["mock_sparse"],
+        gates={"sparse_ms": 5.0},
+        allow_missing_gates=allow_missing_gates,
+        cache_dir=tmp_path / ".cache",
+    )
+
+
+def test_gate_on_a_candidate_without_values(tmp_path: pathlib.Path) -> None:
+    values = {"base": [10.0], "c2": [20.0]}
+    labels = ["base", "c1", "c2"]
+    with pytest.raises(
+        ValueError,
+        match=r"without a change to check: 'sparse_ms' \(mock_sparse, c1\): "
+        "the candidate has no values for it",
+    ):
+        _compare_sparse(tmp_path, values, labels)
+    report = _compare_sparse(tmp_path, values, labels, allow_missing_gates=True)
+    assert [v.candidate for v in report.violations] == ["c2"]
+
+
+def test_gate_on_a_zero_baseline(tmp_path: pathlib.Path) -> None:
+    values = {"base": [0.0], "cand": [7.0]}
+    with pytest.raises(ValueError, match="the baseline is 0"):
+        _compare_sparse(tmp_path, values, ["base", "cand"])
+
+
+def test_null_changes_export_cleanly(tmp_path: pathlib.Path) -> None:
+    report = _compare_sparse(
+        tmp_path, {"base": [0.0], "cand": [7.0]}, ["base", "cand"], True
+    )
+    out_dir = tmp_path / "out"
+    report.export(out_dir, formats=("markdown", "json", "csv"))
+
+    def reject(constant: str) -> None:
+        raise AssertionError(f"invalid JSON constant {constant}")
+
+    exported = json.loads(
+        (out_dir / "report.json").read_text(), parse_constant=reject
+    )
+    assert exported["aspects"]["mock_sparse"][0]["delta_pct"] is None
+    assert "| - |" in (out_dir / "report.md").read_text()
+
+    console = rich_console.Console(record=True, width=200)
+    terminal.render_terminal_report(report, console=console)
+    assert "sparse_ms" in console.export_text()

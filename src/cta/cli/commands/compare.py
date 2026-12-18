@@ -56,7 +56,11 @@ def compare_command(
         bool,
         typer.Option(
             "--allow-missing-gates",
-            help="Do not fail when a gate metric is absent from the report.",
+            help=(
+                "Do not fail when a gate metric is absent from the report "
+                "or has no change to check (a group without values, or a "
+                "zero baseline)."
+            ),
         ),
     ] = False,
     collective_algorithm: Annotated[
