@@ -44,7 +44,12 @@ def compare_command(
     gate: Annotated[
         str | None,
         typer.Option(
-            "--gate", "-g", help="Regression gates, e.g. 'p99_latency_ms:+5%'"
+            "--gate",
+            "-g",
+            help=(
+                "Regression gates, e.g. 'p99_latency_ms:5%': fail if any "
+                "candidate gets more than 5% worse. The sign is ignored."
+            ),
         ),
     ] = None,
     allow_missing_gates: Annotated[

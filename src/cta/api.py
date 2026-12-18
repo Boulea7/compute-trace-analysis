@@ -163,8 +163,10 @@ def compare(
         warmup_steps: Number of leading steps to drop as warm-up.
         max_steps: Maximum number of steps to keep after warm-up.
         gates: Regression gates: metric name -> allowed regression in %.
-        allow_missing_gates: If True, gate metrics that no aspect reports
-            are ignored instead of raising an error.
+            The sign is ignored, and every candidate is checked.
+        allow_missing_gates: If True, gate metrics that no aspect reports,
+            or that have no change to check, are ignored instead of raising
+            an error.
         collective_algorithm: Collective algorithm assumed for collectives.
         alpha: Significance level of the hypothesis tests.
         scope_depth: Scope level kernels are attributed to (see

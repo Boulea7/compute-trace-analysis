@@ -28,10 +28,12 @@ cta inspect path/to/trace                              # show what CTA found in 
 cta analyze path/to/trace --warmup-steps 2
 cta compare baseline.json.gz candidate.json.gz --labels Baseline,Candidate --warmup-steps 1
 cta compare a b --aspects network,kernels              # pick aspects; `cta list` shows them
-cta compare a b --gate "mean_step_ms:+5%"              # exit code 2 if a metric regresses by more than 5%
+cta compare a b --gate "mean_step_ms:+5%"              # exit code 2 if a candidate regresses by more than 5%
 cta verify-equivalence trace_a trace_b                 # check traffic/DAG equivalence across formats
 cta plot path/to/trace --kind breakdown --format svg   # render static Matplotlib figures (needs `.[viz]`)
 ```
+
+A gate's number is how much worse a metric may get, and its sign is ignored. "Worse" follows the metric: `throughput_per_s:10%` fails when throughput drops by more than 10%, and `mean_step_ms:10%` when steps get more than 10% slower. With several candidates, each one is checked against the baseline.
 
 With several GPUs, profile the launcher with nsys, or give each rank its own bundle and analyze the folder that holds them:
 

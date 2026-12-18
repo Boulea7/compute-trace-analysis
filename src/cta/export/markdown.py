@@ -24,7 +24,8 @@ def export_markdown(
 
     The text has a title naming the groups, the bottleneck diagnoses and
     gate violations as bullet lists, and one table per aspect with a
-    non-empty summary (without the ``ci95_*`` columns).
+    non-empty summary (without the ``ci95_*`` and ``lower_is_better``
+    columns).
 
     Args:
         report: The report to export.
@@ -63,7 +64,7 @@ def export_markdown(
         columns = [
             column
             for column in summary.columns
-            if not column.startswith("ci95_")
+            if not column.startswith("ci95_") and column != "lower_is_better"
         ]
         lines.append("| " + " | ".join(columns) + " |")
         lines.append("| " + " | ".join(["---"] * len(columns)) + " |")

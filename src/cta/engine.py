@@ -279,6 +279,7 @@ def run_comparison(
     diagnoses = diagnosis.diagnose_bottleneck_shifts(group_tuple, results)
     violations: list[models.GateViolation] = []
     if len(group_tuple) >= 2:
+        labels = [group.label for group in group_tuple]
         missing = gating.missing_gate_metrics(results, config.gates)
         if missing and not config.allow_missing_gates:
             raise ValueError(
@@ -287,7 +288,17 @@ def run_comparison(
                 "Use --allow-missing-gates / allow_missing_gates=True "
                 "to ignore."
             )
-        violations = gating.evaluate_gates(results, config.gates)
+        unevaluated = gating.unevaluated_gate_metrics(
+            results, config.gates, labels
+        )
+        if unevaluated and not config.allow_missing_gates:
+            raise ValueError(
+                f"Gate metrics without a change to check: {unevaluated} "
+                "(the report has no delta_pct value for them). "
+                "Use --allow-missing-gates / allow_missing_gates=True "
+                "to ignore."
+            )
+        violations = gating.evaluate_gates(results, config.gates, labels)
     return models.Report(
         mode=mode,
         groups=group_tuple,

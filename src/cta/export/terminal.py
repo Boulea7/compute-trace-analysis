@@ -11,7 +11,8 @@ from rich import table
 from cta import models
 
 # Summary columns left out of the terminal tables (besides every ci95_* one).
-_HIDDEN_COLUMNS = ("p_mannwhitney", "cohens_d")
+# lower_is_better is the metric direction that gates read.
+_HIDDEN_COLUMNS = ("p_mannwhitney", "cohens_d", "lower_is_better")
 
 
 def _delta_color(delta_pct: float, speedup: Any) -> str:
@@ -53,7 +54,7 @@ def render_terminal_report(
 
     Prints a title panel, one line per bottleneck diagnosis (yellow when
     the regime shifted), one table per aspect with a non-empty summary
-    (without CI, Mann-Whitney and Cohen's d columns) and the gate
+    (without CI, Mann-Whitney, Cohen's d and direction columns) and the gate
     violations in red.
 
     Args:
