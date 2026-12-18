@@ -82,7 +82,11 @@ def _hypothesis_stats(
 
 
 def _single_group_row(
-    metric: str, unit: str, label: str, values: list[float]
+    metric: str,
+    unit: str,
+    lower_is_better: bool,
+    label: str,
+    values: list[float],
 ) -> dict[str, object]:
     """Builds the summary row of one metric for a single group."""
     mean, std, ci95, median, _ = _trial_summary(values)
@@ -93,6 +97,7 @@ def _single_group_row(
         "std": std,
         "median": median,
         "ci95_single": ci95,
+        "lower_is_better": lower_is_better,
     }
 
 
@@ -151,12 +156,14 @@ def _pair_row(
         "p_mannwhitney": p_mannwhitney,
         "cohens_d": cohens_d,
         "significant": is_significant,
+        "lower_is_better": lower_is_better,
     }
 
 
 def _multi_group_row(
     metric: str,
     unit: str,
+    lower_is_better: bool,
     baseline_mean: float,
     group_labels: list[str],
     group_trials: list[dict[str, list[float]]],
@@ -172,7 +179,37 @@ def _multi_group_row(
             if abs(baseline_mean) > _NEAR_ZERO
             else 0.0
         )
+    row["lower_is_better"] = lower_is_better
     return row
+
+
+def _check_label_columns(group_labels: list[str]) -> None:
+    """Rejects group labels that would name the same summary column twice.
+
+    Single-group and multi-group rows are keyed by group label, so a label
+    such as ``"metric"``, a repeated label, or ``"a"`` next to ``"a_std"``
+    would silently overwrite a column. Pair rows use fixed column names.
+
+    Raises:
+        ValueError: Two summary columns would get the same name.
+    """
+    if len(group_labels) == 2:
+        return
+    columns = ["metric", "unit", "lower_is_better"]
+    if len(group_labels) == 1:
+        columns += [group_labels[0], "std", "median", "ci95_single"]
+    else:
+        columns += [
+            name
+            for label in group_labels
+            for name in (label, f"{label}_std", f"{label}_delta_pct")
+        ]
+    clashes = sorted({name for name in columns if columns.count(name) > 1})
+    if clashes:
+        raise ValueError(
+            f"Group labels {group_labels} give ambiguous summary columns "
+            f"{clashes}; give the groups other labels."
+        )
 
 
 def compare_scalar_metrics(
@@ -206,8 +243,15 @@ def compare_scalar_metrics(
         - more groups: ``<label>``, ``<label>_std`` and
           ``<label>_delta_pct`` (versus the first group) per group.
 
-        Without rows, an empty frame with ``metric`` and ``unit`` columns.
+        The last column, ``lower_is_better``, is each metric's declared
+        direction; regression gates read it. Without rows, an empty frame
+        with ``metric`` and ``unit`` columns.
+
+    Raises:
+        ValueError: Group labels that would name two columns the same, such
+            as a repeated label or a label equal to ``metric``.
     """
+    _check_label_columns(group_labels)
     rows: list[dict[str, object]] = []
     is_pair = len(group_labels) == 2
 
@@ -230,14 +274,23 @@ def compare_scalar_metrics(
         elif len(group_labels) == 1:
             rows.append(
                 _single_group_row(
-                    metric, unit, group_labels[0], baseline_values
+                    metric,
+                    unit,
+                    lower_is_better,
+                    group_labels[0],
+                    baseline_values,
                 )
             )
         else:
             baseline_mean = _trial_summary(baseline_values)[0]
             rows.append(
                 _multi_group_row(
-                    metric, unit, baseline_mean, group_labels, group_trials
+                    metric,
+                    unit,
+                    lower_is_better,
+                    baseline_mean,
+                    group_labels,
+                    group_trials,
                 )
             )
 
