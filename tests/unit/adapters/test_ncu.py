@@ -298,3 +298,76 @@ def test_real_nsight_python_report_with_metric_subset() -> None:
     # Metrics that were not collected are null.
     assert kernels["sm_throughput_pct"].is_null().all()
     assert kernels["stall_mem_pct"].is_null().all()
+
+
+def test_scaled_raw_units_and_short_rows():
+    header = [
+        "Kernel Name",
+        "smsp__cycles_elapsed.avg",
+        FFMA_PER_CYCLE_METRIC,
+        "sm__ops_path_tensor_src_fp16.sum",
+        "ID",
+    ]
+    rows = reader._rows_from_wide_csv(
+        header,
+        [["", "Kcycle", "inst/cycle", "Minst", ""], ["gemm", "50", "10", "2"]],
+    )
+    assert (
+        rows[0]["flops"] == 3_000_000
+    )  # 50K cycles * 10 FMA * 2 + 2M tensor ops
+    assert rows[0]["flops_tensor"] == 2_000_000
+    assert rows[0]["kernel_id"] == 0
+    assert reader._rows_from_wide_csv(["ID", "Kernel Name"], [["short"]]) == []
+
+
+def test_missing_rule_values():
+    row = reader._finding_row(
+        0,
+        "gemm",
+        {
+            "rule_message": {"type": None},
+            "speedup_estimation": {"type": None, "speedup": None},
+        },
+    )
+    assert row["level"] == "none"
+    assert row["speedup_type"] is None
+    assert row["speedup_pct"] is None
+
+
+def test_findings_follow_kernels_across_files(tmp_path, monkeypatch):
+    csv_path = _write_ncu_csv(
+        tmp_path / "a.csv",
+        ["ID", "Kernel Name", "Duration"],
+        ["", "", "nsecond"],
+        ["7", "first", "123"],
+    )
+    report = tmp_path / "b.ncu-rep"
+    monkeypatch.setattr(
+        reader,
+        "_rows_from_report",
+        lambda _: (
+            [reader._kernel_row(0, "second", {})],
+            [reader._finding_row(0, "second", {})],
+        ),
+    )
+    artifact = models.TraceArtifact(
+        format="ncu", paths=(report, csv_path), world_size=1
+    )
+    tables = reader.NcuAdapter().ingest(artifact, tmp_path)
+    assert pl.read_parquet(tables["ncu_kernels"])["kernel_id"].to_list() == [
+        7,
+        8,
+    ]
+    assert pl.read_parquet(tables["ncu_findings"])["kernel_id"].to_list() == [8]
+
+
+def test_converter_requests_base_units(monkeypatch, tmp_path):
+    from unittest import mock
+
+    convert = mock.Mock()
+    convert.return_value.stdout = "converted"
+    monkeypatch.setattr(reader.shutil, "which", lambda _: "ncu")
+    monkeypatch.setattr(reader.subprocess, "run", convert)
+    assert reader._read_csv_text(tmp_path / "sample.ncu-rep") == "converted"
+    args = convert.call_args.args[0]
+    assert args[args.index("--print-units") + 1] == "base"

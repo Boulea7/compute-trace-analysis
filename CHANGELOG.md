@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Nsight Compute now scales prefixed counters correctly, handles incomplete CSV rows and null rule fields, and keeps findings linked to their kernels across files. Adapter 2.2 refreshes cached results (#20).
 - Regression gates check what they say (#9):
   - A negative gate such as `throughput_per_s:-10%` used to pass a 20% throughput drop and fail a 20% gain. The sign of a gate is now ignored, and its size is how much worse the metric may get.
   - Gates take each metric's direction from the aspect that reports it, so a drop in `busbw_GBps|...`, `gpu_busy_pct`, `comm_overlap_pct`, `weighted_sm_pct`, `fusion_ratio_pct`, `mean_slack_us` and the other higher-is-better metrics now counts as a regression. Before, a 50% drop in any of them passed a `+5%` gate. This also flips `total_steps`, `world_size`, `unique_kernels`, `unique_functions`, `median_msg_kb`, `p95_msg_kb` and `max_msg_kb`, which their aspects declare higher-is-better.

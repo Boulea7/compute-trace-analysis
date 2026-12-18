@@ -204,6 +204,11 @@ _SCALE_BY_UNIT: dict[str, float] = {
     "Mbyte": 1e6,
     "Gbyte": 1e9,
     "Tbyte": 1e12,
+    **{
+        prefix + unit: scale
+        for prefix, scale in (("K", 1e3), ("M", 1e6), ("G", 1e9), ("T", 1e12))
+        for unit in ("cycle", "inst", "op")
+    },
 }
 
 
@@ -380,16 +385,18 @@ def _finding_row(
         "rule": str(rule.get("rule_identifier", "")),
         "section": str(rule.get("section_identifier", "")),
         "level": _LEVEL_BY_MESSAGE_TYPE.get(
-            int(message.get("type", 0)), "none"
+            int(message.get("type") or 0), "none"
         ),
         "title": str(message.get("title", "")),
         "message": str(message.get("message", "")),
         "speedup_pct": (
-            float(speedup["speedup"]) if "speedup" in speedup else None
+            float(speedup["speedup"])
+            if speedup.get("speedup") is not None
+            else None
         ),
         "speedup_type": (
             _SPEEDUP_TYPE_BY_ID.get(int(speedup["type"]), "unknown")
-            if "type" in speedup
+            if speedup.get("type") is not None
             else None
         ),
     }
@@ -492,7 +499,16 @@ def _read_csv_text(path: pathlib.Path) -> str:
                 f"PATH, or provide '{sibling_path.name}'."
             )
         completed = subprocess.run(
-            [ncu_executable, "--import", str(path), "--csv", "--page", "raw"],
+            [
+                ncu_executable,
+                "--import",
+                str(path),
+                "--csv",
+                "--page",
+                "raw",
+                "--print-units",
+                "base",
+            ],
             check=True,
             capture_output=True,
             text=True,
@@ -605,7 +621,7 @@ def _rows_from_wide_csv(
     id_col = header.index("ID") if "ID" in header else None
     units: list[str] | None = None
     data_rows = body
-    if body and not body[0][name_col].strip():
+    if body and len(body[0]) > name_col and not body[0][name_col].strip():
         units = [unit.strip() for unit in body[0]]
         data_rows = body[1:]
     scales = [
@@ -622,7 +638,11 @@ def _rows_from_wide_csv(
                 value = _to_float(row[i])
                 if value is not None:
                     metric_values.setdefault(column, value * scales[i])
-        if id_col is not None and row[id_col].strip().isdigit():
+        if (
+            id_col is not None
+            and id_col < len(row)
+            and row[id_col].strip().isdigit()
+        ):
             kernel_id = int(row[id_col])
         else:
             kernel_id = row_index
@@ -635,7 +655,7 @@ def _rows_from_wide_csv(
 # Adapter.
 
 
-@plugins.register_adapter("ncu", version="2.1")
+@plugins.register_adapter("ncu", version="2.2")
 class NcuAdapter:
     """Reads Nsight Compute reports and CSV exports into per-kernel metrics.
 
@@ -645,7 +665,7 @@ class NcuAdapter:
     """
 
     format_name = "ncu"
-    version = "2.1"
+    version = "2.2"
 
     def detect(self, path: pathlib.Path) -> bool:
         """Returns whether a file is an Nsight Compute report or CSV export.
@@ -688,18 +708,28 @@ class NcuAdapter:
         """
         kernel_rows: list[dict[str, Any]] = []
         finding_rows: list[dict[str, Any]] = []
+        next_id = 0
         for path in sorted(artifact.paths):
+            report_findings = []
             if path.suffix.lower() in _REPORT_SUFFIXES:
                 try:
                     report_kernels, report_findings = _rows_from_report(path)
-                    kernel_rows += report_kernels
-                    finding_rows += report_findings
-                    continue
                 except ImportError:
-                    # No ncu_report: fall through to the CLI / sibling-CSV
-                    # route.
-                    pass
-            kernel_rows += _rows_from_csv(_read_csv_text(path))
+                    # No ncu_report: use the CLI or sibling CSV.
+                    report_kernels = _rows_from_csv(_read_csv_text(path))
+            else:
+                report_kernels = _rows_from_csv(_read_csv_text(path))
+
+            # IDs are local to each file and can be sparse. Move findings
+            # with their kernels so the two tables still join on kernel_id.
+            for row in report_kernels:
+                row["kernel_id"] += next_id
+            for row in report_findings:
+                row["kernel_id"] += next_id
+            if report_kernels:
+                next_id = max(row["kernel_id"] for row in report_kernels) + 1
+            kernel_rows.extend(report_kernels)
+            finding_rows.extend(report_findings)
 
         if kernel_rows:
             numeric_schema = {
