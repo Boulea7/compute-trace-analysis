@@ -13,19 +13,16 @@ from cta.analysis import stats
 from cta.ingest import cache
 
 
-def _count_bundle_queries(
-    table_paths: dict[str, pathlib.Path],
-    warmup_steps: int,
-    max_steps: int | None,
-) -> int:
-    """Returns the number of queries (steps) a trial ran after slicing.
+def _count_bundle_queries(table_paths: dict[str, pathlib.Path]) -> int:
+    """Returns the number of queries (steps) a trial ran in the whole run.
 
     Uses the first steps table among trtexec timing, nsys, Kineto and JAX.
+    Warm-up, the step limit and ``--ranks`` are not applied: telemetry has
+    no clock shared with the steps, so the energy always covers the whole
+    run and the query count must too.
 
     Args:
         table_paths: Mapping of table key to Parquet path for one trial.
-        warmup_steps: Steps to skip at the start.
-        max_steps: Most steps to count, or None for no limit.
 
     Returns:
         The query count, or 0 when the trial has no steps table.
@@ -36,16 +33,10 @@ def _count_bundle_queries(
             steps = cache.read_table(table_paths[steps_key])
             # One query per step; with several ranks/reports count the steps
             # of a single rank, not their sum.
-            total_steps = (
+            return (
                 int(steps.group_by("rank").len()["len"].to_numpy().max())
                 if "rank" in steps.columns and steps.height
                 else steps.height
-            )
-            n_queries = max(0, total_steps - warmup_steps)
-            return (
-                min(n_queries, max_steps)
-                if max_steps is not None
-                else n_queries
             )
     return 0
 
@@ -75,15 +66,16 @@ class EnergyAspect(plugins.Aspect):
     ) -> models.AspectResult:
         """Compares jtop telemetry across the trial groups.
 
-        Energy per query uses the trial's steps table (see
-        ``_count_bundle_queries``) when the bundle has one.
+        Energy per query is the whole run's energy over the whole run's
+        query count (see ``_count_bundle_queries``), when the bundle has a
+        steps table.
 
         Args:
             groups: Trial groups to compare, baseline first.
             tables: Per group id, one mapping of table key to Parquet path
                 per trial.
-            config: Comparison settings: warm-up and step limit for the
-                query count, and the significance level.
+            config: Comparison settings; only the significance level is
+                used.
 
         Returns:
             Summary metrics plus a ``share_Thermal-Throttle`` scalar for
@@ -117,28 +109,37 @@ class EnergyAspect(plugins.Aspect):
                 samples = cache.read_table(samples_path)
                 if samples.is_empty():
                     continue
-                # One telemetry file per device: energies add, the run lasts
-                # as long as the longest device.
+                # One telemetry file per device: energies and peak powers
+                # add, the run lasts as long as the longest device. Devices
+                # share no clock, so the summed peaks bound the system peak.
+                # max - min, not last - first: the counter need not start at
+                # zero, and rows need not be in time order.
                 per_device = samples.group_by(
                     "device", maintain_order=True
                 ).agg(
-                    pl.col("cumulative_energy_j").last().alias("e"),
                     (
-                        pl.col("elapsed_s").last() - pl.col("elapsed_s").first()
+                        pl.col("cumulative_energy_j").max()
+                        - pl.col("cumulative_energy_j").min()
+                    ).alias("e"),
+                    (
+                        pl.col("elapsed_s").max() - pl.col("elapsed_s").min()
                     ).alias("span"),
+                    pl.col("power_total_w").max().alias("peak"),
+                    pl.col("power_total_w").mean().alias("mean"),
                 )
                 total_energy_j = float(per_device["e"].sum())
                 span_s = float(np.max(per_device["span"].to_numpy()))
-                power_w = samples["power_total_w"].to_numpy()
                 avg_power_w = (
                     (total_energy_j / span_s)
                     if span_s > 0
-                    else float(np.mean(power_w))
+                    else float(per_device["mean"].sum())
                 )
 
                 metric_values["total_energy_j"].append(total_energy_j)
                 metric_values["avg_power_w"].append(avg_power_w)
-                metric_values["peak_power_w"].append(float(np.max(power_w)))
+                metric_values["peak_power_w"].append(
+                    float(per_device["peak"].sum())
+                )
                 metric_values["mean_gpu_util_pct"].append(
                     float(np.mean(samples["gpu_util_pct"].to_numpy()))
                 )
@@ -155,9 +156,7 @@ class EnergyAspect(plugins.Aspect):
                     float(np.max(samples["gpu_temp_c"].to_numpy()))
                 )
 
-                n_queries = _count_bundle_queries(
-                    table_paths, config.warmup_steps, config.max_steps
-                )
+                n_queries = _count_bundle_queries(table_paths)
                 if n_queries > 0 and total_energy_j > 0:
                     metric_values["energy_per_query_mj"].append(
                         (total_energy_j * 1e3) / n_queries

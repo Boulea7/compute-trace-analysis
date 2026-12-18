@@ -4,6 +4,7 @@
 
 - `cta compare` no longer compares the candidate with itself when two inputs have the same name, such as `baseline/run` and `candidate/run`, and `--labels` gives them different labels. `run_comparison` and manifests now reject groups that share an id (#8).
 - GOAL text: a `/*` inside a `//` or `#` comment no longer hides the rest of the file, and a line may hold several block comments (#28).
+- `energy`: energy per query is the whole run's energy divided by the whole run's query count. `--warmup-steps` and `--max-steps` used to cut the query count but not the energy, because the telemetry has no clock in common with the steps, so the result could be off by 10x or more. Peak power on a multi-device run is now the sum of each device's peak, so it can no longer be below average power. Energy is read from the counter's range, so a counter that starts above zero or samples out of time order no longer skew it (#18).
 
 ## 0.1.0 - 2026-12-16
 
