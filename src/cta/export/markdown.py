@@ -14,7 +14,9 @@ def _format_cell(value: object) -> str:
         return "-"
     if isinstance(value, float):
         return f"{value:.4g}"
-    return str(value)
+    text = str(value).replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
+    # Preserve literal backslashes before adding Markdown's pipe escapes.
+    return text.replace("\\", "\\\\").replace("|", r"\|")
 
 
 def export_markdown(
@@ -66,7 +68,8 @@ def export_markdown(
             for column in summary.columns
             if not column.startswith("ci95_") and column != "lower_is_better"
         ]
-        lines.append("| " + " | ".join(columns) + " |")
+        headers = [_format_cell(column) for column in columns]
+        lines.append("| " + " | ".join(headers) + " |")
         lines.append("| " + " | ".join(["---"] * len(columns)) + " |")
         for row in summary.select(columns).iter_rows():
             cells = [_format_cell(value) for value in row]
