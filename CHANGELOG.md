@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Markdown tables escape pipes and replace line breaks with spaces in headers and cells. Network metrics such as `comm_time_ms|nccl` no longer shift the remaining columns (#37).
 - Nsight Compute now scales prefixed counters correctly, handles incomplete CSV rows and null rule fields, and keeps findings linked to their kernels across files. Adapter 2.2 refreshes cached results (#20).
 - `cta profile ncu --opt csv=true` now asks ncu for base units, as the report converter does. ncu used to write times and sizes with prefixes such as `us` and `Mbyte`.
 - A directory holding an Nsight Compute report and its CSV exports, such as `gemm.ncu-rep` with `gemm_raw.csv` and `gemm_details.csv`, now has each kernel read once. Discovery skips the CSVs; before, roofline totals counted every kernel once per file.
