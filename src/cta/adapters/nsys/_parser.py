@@ -452,10 +452,14 @@ def _read_metrics(
                 np.empty(0, dtype=np.float64),
             )
         ts_col = "timestamp" if "timestamp" in cols else "rawTimestamp"
+        on = "g.metricId = t.metricId"
+        if "typeId" in cols and "typeId" in _columns_of(
+            conn, "TARGET_INFO_GPU_METRICS"
+        ):
+            on += " AND g.typeId = t.typeId"
         sql = (
             f"SELECT t.metricName, g.{ts_col}, g.value "
-            "FROM GPU_METRICS g JOIN TARGET_INFO_GPU_METRICS t "
-            "ON g.metricId = t.metricId"
+            f"FROM GPU_METRICS g JOIN TARGET_INFO_GPU_METRICS t ON {on}"
         )
         cur = conn.execute(sql)
         while True:

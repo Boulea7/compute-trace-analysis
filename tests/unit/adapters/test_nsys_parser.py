@@ -417,6 +417,54 @@ def test_gpu_metrics_come_from_both_table_forms(tmp_path: pathlib.Path) -> None:
     ]
 
 
+def _metrics_per_type(c: sqlite3.Connection) -> None:
+    c.executescript(
+        "CREATE TABLE TARGET_INFO_GPU_METRICS (typeId INTEGER, sourceId "
+        "INTEGER, typeName TEXT, metricId INTEGER, metricName TEXT); "
+        "CREATE TABLE GPU_METRICS (rawTimestamp INTEGER, timestamp INTEGER, "
+        "typeId INTEGER, metricId INTEGER, value REAL)"
+    )
+    c.executemany(
+        "INSERT INTO TARGET_INFO_GPU_METRICS VALUES (?, ?, ?, ?, ?)",
+        [
+            (10, 10, "GPU 0", 0, "SMs Active"),
+            (10, 10, "GPU 0", 1, "DRAM Read"),
+            (11, 11, "GPU 1", 0, "Tensor Active"),
+            (11, 11, "GPU 1", 1, "PCIe RX"),
+        ],
+    )
+    c.executemany(
+        "INSERT INTO GPU_METRICS VALUES (?, ?, ?, ?, ?)",
+        [
+            (0, 1000, 10, 0, 12.5),
+            (0, 1000, 10, 1, 3.0),
+            (0, 2000, 11, 0, 99.25),
+            (0, 2000, 11, 1, 7.0),
+        ],
+    )
+
+
+def test_gpu_metrics_join_on_type_and_metric_id(
+    tmp_path: pathlib.Path,
+) -> None:
+    path = _build(tmp_path / "per_type.sqlite", _metrics_per_type)
+    cols = _parser.read_nsys(str(path))
+    samples = sorted(
+        zip(
+            [cols["metric_names"][c] for c in cols["metric_name"].tolist()],
+            cols["metric_timestamp"].tolist(),
+            cols["metric_value"].tolist(),
+            strict=True,
+        )
+    )
+    assert samples == [
+        ("DRAM Read", 1000, 3.0),
+        ("PCIe RX", 2000, 7.0),
+        ("SMs Active", 1000, 12.5),
+        ("Tensor Active", 2000, 99.25),
+    ]
+
+
 def test_a_missing_file_is_an_error(tmp_path: pathlib.Path) -> None:
     with pytest.raises(RuntimeError, match="cannot open"):
         _parser.read_nsys(str(tmp_path / "none.sqlite"))
