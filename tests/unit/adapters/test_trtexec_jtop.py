@@ -14,6 +14,7 @@ import pytest
 
 import cta
 from cta import models
+from cta.adapters.jtop import reader as jtop_reader
 from tests._fixtures import jtop
 from tests._fixtures import trtexec
 
@@ -132,3 +133,54 @@ def test_jtop_multicore_nano_fallback_and_bundle_joules_per_query(
     assert energy["energy_per_query_mj"]["candidate"] == pytest.approx(500.0)
     assert energy["queries_per_joule"]["delta_pct"] == pytest.approx(100.0)
     assert report.diagnoses[0].baseline_regime == "Thermal/Power-Throttled"
+
+
+@pytest.mark.parametrize(
+    "times",
+    [
+        [1000.0, None, None, 1009.0, 1014.0],
+        [1700000000000, None, None, 1700000009000, 1700000014000],
+        [
+            "2026-01-01T00:00:00Z",
+            None,
+            None,
+            "2026-01-01T00:00:09Z",
+            "2026-01-01T00:00:14Z",
+        ],
+    ],
+)
+def test_jtop_missing_timestamps(times: list[Any]) -> None:
+    records = [
+        {"time": time, "Power TOT": power, "power_unit": "W"}
+        for time, power in zip(times, [2, 8, 4, 6, 2], strict=True)
+    ]
+    samples = jtop_reader._samples_frame(records, device=0)
+    assert samples["elapsed_s"].to_list() == pytest.approx([0, 3, 6, 9, 14])
+    assert samples["cumulative_energy_j"].to_list() == pytest.approx(
+        [0, 15, 33, 48, 68]
+    )
+
+
+def test_jtop_gated_sensors_and_late_cores() -> None:
+    records: list[dict[str, Any]] = [
+        {"CPU1": 20, "Power TOT": 10000, "time": 0},
+        {
+            "CPU1": "OFF",
+            "CPU2": 50,
+            "GPU": "OFF",
+            "RAM": "OFF",
+            "SWAP": "OFF",
+            "GPU_MEM": "OFF",
+            "Temp gpu": "OFF",
+            "Power TOT": "OFF",
+            "Power GPU": "",
+            "time": 2,
+        },
+        {"CPU2": 30, "GPU": "42", "Power TOT": 12000, "time": None},
+    ]
+    samples = jtop_reader._samples_frame(records, device=0)
+    assert samples["cpu_util_pct"].to_list() == [20, 50, 30]
+    assert samples["gpu_util_pct"].to_list() == [0, 0, 42]
+    assert samples["elapsed_s"].to_list() == [0, 2, 2]
+    assert samples["cumulative_energy_j"].to_list() == [0, 10, 10]
+    assert samples["power_gpu_w"].to_list() == [0, 0, 0]

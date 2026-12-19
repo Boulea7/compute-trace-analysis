@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- jtop interpolates missing timestamps between samples, treats unavailable sensor readings as zero and counts CPU cores that appear later in the trace. Adapter 1.4 refreshes cached results (#48).
+
 - The Kineto JSON parser raises `MemoryError` when it runs out of memory while setting up a chunk. Before, it could call `free()` on uninitialised pointers and crash the process (#14).
 - JSON reports now use `null` for NaN and infinite values, including Cohen's d when two groups have different means and zero variance. The in-memory statistics stay unchanged (#36).
 - JAX XPlane and Nsight Systems keep launch times in integer nanoseconds. Rounding at step boundaries could drop JAX operations or put kernels in the wrong step. Kineto launch times also stay exact, so a kernel launched just after an operation ends no longer lands in that operation's scope. Adapters jax 2.1, kineto 2.8 and nsys 2.8 refresh cached results (#23).
