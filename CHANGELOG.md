@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The Kineto JSON parser raises `MemoryError` when it runs out of memory while setting up a chunk. Before, it could call `free()` on uninitialised pointers and crash the process (#14).
 - JSON reports now use `null` for NaN and infinite values, including Cohen's d when two groups have different means and zero variance. The in-memory statistics stay unchanged (#36).
 - JAX XPlane and Nsight Systems keep launch times in integer nanoseconds. Rounding at step boundaries could drop JAX operations or put kernels in the wrong step. Kineto launch times also stay exact, so a kernel launched just after an operation ends no longer lands in that operation's scope. Adapters jax 2.1, kineto 2.8 and nsys 2.8 refresh cached results (#23).
 - A rank in a file name now needs a `rank` or `.r` prefix, as in `trace_rank3.sqlite` or `trace.r3.json`. A bare number counts only in Chakra's `trace.3.et` form, up to 5 digits. Before, any digits between dots were read as a rank: PyTorch Profiler's default `worker0.<timestamp_ns>.pt.trace.json` gave a 19-digit rank and ingestion failed on the Int32 rank column, and `llama3.1.nsys-rep` became rank 1. A rank too large for Int32 now falls back to the file's position, as a name with no rank does. That position counts numbers by value, so `ddp.10.sqlite` comes after `ddp.9.sqlite`, as `nsys profile -o ddp.%q{RANK}` names them. Adapters nsys 2.7, kineto 2.7, chakra 1.4 and chakra_host 1.5 refresh cached results that kept a wrong rank (#10).
