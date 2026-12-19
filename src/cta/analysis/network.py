@@ -35,6 +35,16 @@ _BUSBW_FACTOR = {
     "alltoall": lambda n: (n - 1) / n,
 }
 
+_COLLECTIVES = (
+    *_BUSBW_FACTOR,
+    "broadcast",
+    "reduce",
+    "scatter",
+    "gather",
+    "barrier",
+    "collectivepermute",
+)
+
 DTYPE_BYTES = {
     "float": 4,
     "float32": 4,
@@ -253,8 +263,9 @@ def per_operation(ops: pl.DataFrame) -> pl.DataFrame:
 
     Bandwidth uses only the calls that run for the whole transfer: a call
     that merely posts it (``posted``) is counted but not timed. The bus
-    bandwidth factor follows the group size, or the number of ranks when the
-    trace does not say.
+    bandwidth factor follows the group size. If it is missing, count distinct
+    (rank, device) pairs seen in collectives in that API and group. Host
+    calls use device -1, so each rank still counts once.
 
     Args:
         ops: A ``network_ops`` table.
@@ -265,12 +276,17 @@ def per_operation(ops: pl.DataFrame) -> pl.DataFrame:
         count towards bandwidth, and ``weighted_bytes`` (``timed_bytes`` times
         the bus-bandwidth factor).
     """
-    rank_count = max(1, ops["rank"].n_unique())
+    endpoints = (
+        pl.struct("rank", "device")
+        .filter(pl.col("op").is_in(_COLLECTIVES))
+        .n_unique()
+        .over("api", "group")
+    )
     sized = ops.with_columns(
         pl.Series("bucket", bucket_bytes(ops["bytes"].to_numpy()), pl.String),
         pl.when(pl.col("group_size") > 0)
         .then(pl.col("group_size"))
-        .otherwise(rank_count)
+        .otherwise(endpoints)
         .alias("ranks"),
     )
     pairs = sized.select("op", "ranks").unique()
@@ -302,33 +318,41 @@ def per_operation(ops: pl.DataFrame) -> pl.DataFrame:
 
 
 def wait_skew_us(ops: pl.DataFrame) -> pl.DataFrame:
-    """Measures how unevenly ranks spend time in the same collective.
+    """Measures how unevenly endpoints spend time in the same collective.
 
-    The k-th call of an operation with one message size in one process group
-    is taken to be the same collective on every rank. The rank that arrives
-    last waits least, so the spread of the call durations is the arrival skew.
-    It does not depend on the ranks' clocks. Posted calls are left out.
+    Match the k-th call of an operation with one message size in one process
+    group across (rank, device) pairs. The last endpoint to arrive waits
+    least, so the spread of the call durations is the arrival skew. It does
+    not depend on synchronized clocks. Other operations keep rank-based
+    matching. Posted calls are left out.
 
     Args:
         ops: A ``network_ops`` table.
 
     Returns:
         One row per API and operation with ``skew_us``, the mean spread over
-        collectives seen on more than one rank; none for an operation seen on
-        one rank.
+        collectives seen on more than one endpoint.
     """
     seq = (
         ops.filter(~pl.col("posted"))
-        .sort("rank", "start_ns")
+        # Independent point-to-point transfers on one rank do not form
+        # a collective just because they moved the same number of bytes.
+        .with_columns(
+            pl.when(pl.col("op").is_in(_COLLECTIVES))
+            .then(pl.col("device"))
+            .otherwise(-1)
+            .alias("device")
+        )
+        .sort("rank", "device", "start_ns")
         .with_columns(
             pl.col("start_ns")
             .cum_count()
-            .over("rank", "api", "group", "op", "bytes")
+            .over("rank", "device", "api", "group", "op", "bytes")
             .alias("seq")
         )
         .group_by("api", "group", "op", "bytes", "seq")
         .agg(
-            pl.col("rank").n_unique().alias("n"),
+            pl.struct("rank", "device").n_unique().alias("n"),
             (pl.col("duration_ns").max() - pl.col("duration_ns").min()).alias(
                 "spread"
             ),

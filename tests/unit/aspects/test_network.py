@@ -147,6 +147,48 @@ def test_bandwidth_and_wait_skew() -> None:
     assert skew["skew_us"].to_list() == [pytest.approx(0.3)]
 
 
+def test_bandwidth_counts_devices_in_the_same_process_group() -> None:
+    gpu = _ops({i: [100_000] for i in range(8)}, 10_000_000).with_columns(
+        rank=pl.lit(0), group_size=pl.lit(0)
+    )
+    host = gpu.head(1).with_columns(api=pl.lit("mpi"), device=pl.lit(-1))
+    other = gpu.head(1).with_columns(group=pl.lit("1"), device=pl.lit(8))
+    send = gpu.head(1).with_columns(op=pl.lit("sendrecv"), device=pl.lit(9))
+    rows = network.per_operation(pl.concat([gpu, host, other, send])).filter(
+        pl.col("op") == "allreduce"
+    )
+    # Eight devices give a factor of 2 * 7/8. Each singleton keeps 1.
+    weighted = dict(rows.select("api", "weighted_bytes").iter_rows())
+    assert weighted == {"nccl": 150_000_000, "mpi": 10_000_000}
+    assert network.wait_skew_us(gpu)["skew_us"].to_list() == [0.0]
+
+
+def test_wait_skew_pairs_calls_by_rank_and_device() -> None:
+    ops = _ops({0: [900, 200], 1: [400, 300], 2: [700, 900]}, 1024)
+    ops = ops.with_columns(
+        rank=pl.col("rank") // 2, device=pl.col("device") % 2
+    )
+    # The two rounds span 500 and 700 ns across (0, 0), (0, 1), (1, 0).
+    skew = network.wait_skew_us(ops.reverse())
+    assert skew["skew_us"].to_list() == [pytest.approx(0.6)]
+
+
+@pytest.mark.parametrize(
+    ("api", "op"),
+    [("p2p", "copy"), ("nccl", "sendrecv"), ("xla", "send"), ("xla", "recv")],
+)
+def test_point_to_point_calls_still_match_only_across_ranks(
+    api: str, op: str
+) -> None:
+    ops = _ops({0: [10_000], 1: [12_000]}, 1024, api).with_columns(
+        op=pl.lit(op), start_ns=pl.col("device") * 1_000_000
+    )
+    ops = ops.with_columns(end_ns=pl.col("start_ns") + pl.col("duration_ns"))
+    assert network.wait_skew_us(ops)["skew_us"].to_list() == [2.0]
+    same_rank = ops.with_columns(rank=pl.lit(0))
+    assert network.wait_skew_us(same_rank).is_empty()
+
+
 def test_launch_gap_is_start_minus_launch() -> None:
     ops = _ops({0: [1000, 1000], 1: [400, 1000]}, size=1)
     gap = network.launch_gap_us(ops)

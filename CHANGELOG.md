@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Network wait skew now matches collective calls across devices even when they share a rank. When the group size is missing, bus bandwidth counts distinct (rank, device) pairs seen in collectives within each API and group. Before, an eight-device allreduce on one rank used a factor of 1 instead of 1.75 and reported no wait skew (#19).
 - The Kineto JSON parser raises `MemoryError` when it runs out of memory while setting up a chunk. Before, it could call `free()` on uninitialised pointers and crash the process (#14).
 - JSON reports now use `null` for NaN and infinite values, including Cohen's d when two groups have different means and zero variance. The in-memory statistics stay unchanged (#36).
 - JAX XPlane and Nsight Systems keep launch times in integer nanoseconds. Rounding at step boundaries could drop JAX operations or put kernels in the wrong step. Kineto launch times also stay exact, so a kernel launched just after an operation ends no longer lands in that operation's scope. Adapters jax 2.1, kineto 2.8 and nsys 2.8 refresh cached results (#23).
