@@ -1,6 +1,6 @@
 {
   "dataset": "cabhinaba/compute-trace-analysis-traces",
-  "revision": "406df41e32a0195d383c01dac16a9b12e93622e1",
+  "revision": "93d82507507b9c43352c9d9b7dd42c938f3031dd",
   "files": {
     "a/ncu_fp16.ncu-rep": {
       "bytes": 70213871,
@@ -69,6 +69,10 @@
     "f/xplane_only/plugins/profile/2026_11_12_05_44_44/34ed0ceea7da.xplane.pb": {
       "bytes": 6544500,
       "sha256": "95df3d1b828a91455a4001325506cfceed0a08997367ec79384b3d1690e078f5"
+    },
+    "g/multigpu_gpumetrics.sqlite": {
+      "bytes": 46493696,
+      "sha256": "5d1e7540b138db88d2ac5628d6c0e861fdc1883a9dccac3bffb4e9943317c02d"
     }
   }
 }

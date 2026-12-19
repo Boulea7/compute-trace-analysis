@@ -245,6 +245,33 @@ def test_real_gpu_metrics_keep_zero_samples_and_are_windowed(
     assert 0 < samples_in_steps.height < gpu_metrics.height
 
 
+@pytest.mark.skipif(
+    not (REAL_DATA_DIR / "g" / "multigpu_gpumetrics.sqlite").exists(),
+    reason="real multi-GPU nsys capture not downloaded",
+)
+def test_real_gpu_metrics_of_two_gpus_keep_their_own_names(
+    tmp_path: pathlib.Path,
+) -> None:
+    report_path = REAL_DATA_DIR / "g" / "multigpu_gpumetrics.sqlite"
+    gpu_metrics = _ingest([report_path], tmp_path / "g")["gpu_metrics"]
+    conn = sqlite3.connect(f"file:{report_path}?mode=ro", uri=True)
+    expected = dict(
+        conn.execute(
+            "SELECT t.metricName, COUNT(*) FROM GPU_METRICS g "
+            "JOIN TARGET_INFO_GPU_METRICS t "
+            "ON g.typeId = t.typeId AND g.metricId = t.metricId "
+            "GROUP BY t.metricName"
+        ).fetchall()
+    )
+    rows = conn.execute("SELECT COUNT(*) FROM GPU_METRICS").fetchone()[0]
+    conn.close()
+    counts = gpu_metrics.group_by("metric_name").len()
+    assert gpu_metrics.height == rows
+    assert dict(zip(counts["metric_name"], counts["len"], strict=True)) == (
+        expected
+    )
+
+
 def _write_processes(
     path: pathlib.Path, devices_by_pid: dict[int, list[int]], steps: int = 3
 ) -> None:
