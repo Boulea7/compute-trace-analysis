@@ -1739,6 +1739,9 @@ def parse_kineto_chunk(bytes chunk_bytes):
     tag_pool.hashes = NULL; tag_pool.table = NULL; tag_pool.arena.data = NULL
     thread_pool.keys = NULL; thread_pool.hashes = NULL; thread_pool.table = NULL
     rt_map.keys = NULL; rt_map.slots = NULL
+    rt_map.names.data = NULL; rt_map.names.length = 0; rt_map.names.cap = 0
+    rt_map.durs.data = NULL; rt_map.durs.length = 0; rt_map.durs.cap = 0
+    rt_map.calls.data = NULL; rt_map.calls.length = 0; rt_map.calls.cap = 0
 
     try:
         with nogil:
