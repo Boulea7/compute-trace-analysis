@@ -124,7 +124,7 @@ def ops_from_kernels(
         collective: Optional collective metadata of PyTorch traces: ``row``
             (index into ``kernels``), ``collective``, ``dtype``, ``group``,
             ``in_elems``, ``out_elems`` and ``group_size``.
-        launch_ns: Optional launch time of each kernel row, NaN where the
+        launch_ns: Optional launch time per kernel row, -1 or NaN where the
             launch is unknown.
 
     Returns:

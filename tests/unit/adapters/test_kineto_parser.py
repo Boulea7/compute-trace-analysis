@@ -21,6 +21,7 @@ import pytest
 
 from cta import models
 from cta import table_schemas
+from cta.adapters import _json_events
 from cta.adapters.kineto import _parser
 from cta.adapters.kineto import reader
 from tests._fixtures import kineto as synth_kineto
@@ -448,7 +449,8 @@ def test_late_launches_and_repeated_correlation_ids(
         for i, code in enumerate(cols["gpu_name"].tolist())
         if names[code] == "unmatched"
     )
-    assert np.isnan(cols["gpu_launch_ns"][unmatched])
+    assert cols["gpu_launch_ns"].dtype == np.int64
+    assert cols["gpu_launch_ns"][unmatched] == -1
     assert cols["gpu_launch_thread"][unmatched] == -1
 
 
@@ -604,3 +606,15 @@ def test_runtime_calls_table_is_written(tmp_path: pathlib.Path) -> None:
     assert table.schema == table_schemas.RUNTIME_CALLS
     assert table.height > 0
     assert table["start_ns"].is_sorted()
+
+
+def test_last_kineto_launch_preserves_nanoseconds() -> None:
+    start = 1_712_345_678_901_234_500
+    launches, threads = _json_events.resolve_kineto_launches(
+        np.array([1, 1]),
+        np.array([start - 1, start]),
+        np.array([2, 3]),
+        np.array([1, 4]),
+    )
+    assert launches.tolist() == [start, -1]
+    assert threads.tolist() == [3, -1]

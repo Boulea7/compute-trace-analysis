@@ -27,7 +27,7 @@ from cta.analysis import network
 _XPROF_HEAD_RE = re.compile(r'\{\s*"displayTimeUnit"\s*:\s*"ns"')
 
 
-@plugins.register_adapter("kineto", version="2.7")
+@plugins.register_adapter("kineto", version="2.8")
 class KinetoAdapter:
     """Reads PyTorch Profiler (Kineto) Chrome traces, one file per rank.
 
@@ -37,7 +37,7 @@ class KinetoAdapter:
     """
 
     format_name = "kineto"
-    version = "2.7"
+    version = "2.8"
 
     def detect(self, path: pathlib.Path) -> bool:
         """Returns whether a file looks like a Kineto Chrome trace.
@@ -294,9 +294,7 @@ def _ingest_shard(
 
     # Launches are asynchronous: a kernel belongs to the step whose CPU range
     # issued it, not the one it runs in.
-    issue_ns = np.where(np.isnan(launch_ns), gpu_start_ns, launch_ns).astype(
-        np.int64
-    )
+    issue_ns = intervals.launch_or_start(launch_ns, gpu_start_ns)
     if len(columns["step_id"]):
         steps = _marked_steps(columns, rank)
         step_ids = steps["step"].to_numpy()
