@@ -343,9 +343,8 @@ def test_activities_come_in_table_order_with_launches_resolved(
     assert cols["gpu_launch_thread"][third] == 1001
     unknown = 5
     assert cols["gpu_launch_thread"][unknown] == -1
-    assert (
-        cols["gpu_launch_ns"][unknown] != cols["gpu_launch_ns"][unknown]
-    )  # NaN
+    assert cols["gpu_launch_ns"].dtype == np.int64
+    assert cols["gpu_launch_ns"][unknown] == -1
 
 
 def test_ranges_keep_their_text_and_thread(tmp_path: pathlib.Path) -> None:
@@ -550,3 +549,29 @@ def test_runtime_calls_table_has_steps_and_threads(
     launch = table.filter(pl.col("start_ns") == 115)
     assert launch["thread"].to_list() == [1001]
     assert launch["step"].to_list() == [4]
+
+
+def test_epoch_launch_at_step_start(tmp_path: pathlib.Path) -> None:
+    start = 1_712_345_678_901_234_500
+
+    def fill(c: sqlite3.Connection) -> None:
+        for schema in (KERNEL, RUNTIME, NVTX, STRINGS):
+            c.execute(schema)
+        c.executemany("INSERT INTO StringIds VALUES (?, ?)", STRING_ROWS)
+        c.execute(
+            "INSERT INTO CUPTI_ACTIVITY_KIND_KERNEL VALUES (1,1,?,?,0,7,1)",
+            (start + 50, start + 60),
+        )
+        c.execute(
+            "INSERT INTO CUPTI_ACTIVITY_KIND_RUNTIME VALUES (3,?,?,1,1001)",
+            (start, start + 5),
+        )
+        # A step on another thread exercises the cross-thread fallback.
+        c.execute(
+            "INSERT INTO NVTX_EVENTS VALUES (59,?,?,NULL,4,2002)",
+            (start, start + 1),
+        )
+
+    path = _build(tmp_path / "epoch.sqlite", fill)
+    tables = _tables(path, tmp_path / "out")
+    assert tables["kernels"]["step"].to_list() == [4]

@@ -36,6 +36,7 @@ from cta.adapters import common
 from cta.adapters import runtime_calls
 from cta.adapters.jax import _parser
 from cta.analysis import alignment
+from cta.analysis import intervals
 from cta.analysis import network
 
 _XPLANE_SUFFIXES = (".xplane.pb.gz", ".xplane.pb")
@@ -158,7 +159,7 @@ def select_sources(paths: Sequence[pathlib.Path]) -> list[pathlib.Path]:
     return sorted(set(selected)) or sorted(paths)
 
 
-@plugins.register_adapter("jax", version="2.0")
+@plugins.register_adapter("jax", version="2.1")
 class JaxAdapter:
     """Reads JAX profiler traces into kernels, steps and runtime tables.
 
@@ -168,7 +169,7 @@ class JaxAdapter:
     """
 
     format_name = "jax"
-    version = "2.0"
+    version = "2.1"
 
     def detect(self, path: pathlib.Path) -> bool:
         """Checks whether a file is a JAX/XProf or Perfetto profiler trace.
@@ -497,9 +498,7 @@ def _ingest_shard(
 
     # An op belongs to the step whose host code launched it; ops without a
     # known launch use their own start.
-    launch_ns = np.where(
-        np.isnan(op_launch_ns), starts_ns, op_launch_ns
-    ).astype(np.int64)
+    launch_ns = intervals.launch_or_start(op_launch_ns, starts_ns)
 
     if len(columns["step_id"]):
         annotated = list(

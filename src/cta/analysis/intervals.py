@@ -388,6 +388,30 @@ def range_paths(
     return distinct_paths[inverse]
 
 
+def _integer_launches(launch_ns: np.ndarray) -> np.ndarray:
+    """Normalizes legacy NaN markers before comparing with integer times."""
+    if np.issubdtype(launch_ns.dtype, np.floating):
+        return np.nan_to_num(launch_ns, nan=-1).astype(np.int64)
+    return launch_ns
+
+
+def launch_or_start(launch_ns: np.ndarray, start_ns: np.ndarray) -> np.ndarray:
+    """Uses the activity start when the launch time is unknown.
+
+    Keep both choices in integer nanoseconds. A float branch of np.where
+    would round even the integer starts at present-day Unix timestamps.
+
+    Args:
+        launch_ns: Launch times, with -1 or a legacy NaN for missing launches.
+        start_ns: Activity start times in nanoseconds.
+
+    Returns:
+        The effective launch time per activity.
+    """
+    launch_ns = _integer_launches(launch_ns)
+    return np.where(launch_ns == -1, start_ns, launch_ns)
+
+
 def assign_ranges(
     threads: dict[int, ThreadRanges],
     gpu_start_ns: np.ndarray,
@@ -407,7 +431,7 @@ def assign_ranges(
     Args:
         threads: Ranges per thread id.
         gpu_start_ns: Start time per global range id.
-        launch_ns: Launch time per activity; NaN when unknown.
+        launch_ns: Launch time per activity; -1 or NaN when unknown.
         launch_thread_id: Launching thread id per activity.
         gpu_ns: GPU start time per activity.
 
@@ -415,19 +439,19 @@ def assign_ranges(
         The global range id per activity, or -1 when no range contains it.
     """
     range_ids = np.full(len(gpu_ns), -1, dtype=np.int64)
+    launch_ns = _integer_launches(launch_ns)
+    known = launch_ns != -1
     for thread_id, thread in threads.items():
-        is_on_thread = launch_thread_id == thread_id
+        is_on_thread = (launch_thread_id == thread_id) & known
         if is_on_thread.any():
             range_ids[is_on_thread] = innermost_range(
                 thread, launch_ns[is_on_thread]
             )
     is_unassigned = range_ids < 0
     if is_unassigned.any() and threads:
-        query_t = np.where(
-            np.isnan(launch_ns[is_unassigned]),
-            gpu_ns[is_unassigned],
-            launch_ns[is_unassigned],
-        ).astype(np.int64)
+        query_t = launch_or_start(
+            launch_ns[is_unassigned], gpu_ns[is_unassigned]
+        )
         best_range = np.full(len(query_t), -1, dtype=np.int64)
         best_start = np.full(len(query_t), -1, dtype=np.int64)
         for thread in threads.values():
