@@ -16,11 +16,11 @@ from cta.profiling import base
 
 _CONVERTER_TIMEOUT_S = float(os.environ.get("CTA_CONVERTER_TIMEOUT_S", "3600"))
 # Matches standard `perf script` header lines:
-#   python3 12345 [001] 1234.567890:   10101010 cycles: [optional flat frame]
+#   python3 12345 [001] 1234.567890:   10101010 cycles:u: [optional flat frame]
 _HEADER_RE = re.compile(
     r"^\s*(?P<comm>.+?)\s+(?P<tid>\d+(?:/\d+)?)\s+"
     r"(?:\[\d+\]\s+)?(?P<ts>\d+\.\d+):\s+"
-    r"(?:(?P<period>\d+)\s+)?(?P<event>[^:\s]+):\s*(?P<rest>.*)$"
+    r"(?:(?P<period>\d+)\s+)?(?P<event>\S+?):(?:\s+(?P<rest>.*))?$"
 )
 # Matches indented call-stack lines:
 #   7f8a12345678 symbol_name+0x12 (/usr/lib/libfoo.so)
@@ -116,25 +116,26 @@ def parse_perf_script(
             _flush()
             current_frames = []
             continue
-        if raw_line[0].isspace():
-            parsed = _parse_frame(raw_line)
-            if parsed is not None:
-                current_frames.append(parsed)
-            continue
-        header = _HEADER_RE.match(raw_line)
-        if header is not None:
-            _flush()
-            current_frames = []
-            period_str = header.group("period")
-            period = int(period_str) if period_str else None
-            current_dur_ns = _sample_duration_ns(
-                header.group("event"), period, freq_hz
-            )
-            rest = header.group("rest").strip()
-            if rest:
-                parsed = _parse_frame(rest)
+        # Call-chain lines start with a tab; headers never do.
+        header = None if raw_line[0] == "\t" else _HEADER_RE.match(raw_line)
+        if header is None:
+            if raw_line[0].isspace():
+                parsed = _parse_frame(raw_line)
                 if parsed is not None:
                     current_frames.append(parsed)
+            continue
+        _flush()
+        current_frames = []
+        period_str = header.group("period")
+        period = int(period_str) if period_str else None
+        current_dur_ns = _sample_duration_ns(
+            header.group("event"), period, freq_hz
+        )
+        rest = (header.group("rest") or "").strip()
+        if rest:
+            parsed = _parse_frame(rest)
+            if parsed is not None:
+                current_frames.append(parsed)
     _flush()
 
     if not totals:

@@ -450,6 +450,72 @@ def test_perf_command_and_script_conversion(tmp_path: pathlib.Path) -> None:
     assert by_name["flat_leaf"]["module"] == "/usr/lib/libio.so"
 
 
+def _perf_rows(text: str) -> dict[str, dict[str, Any]]:
+    return {
+        row["name"]: row
+        for row in perf_prof.parse_perf_script(text).iter_rows(named=True)
+    }
+
+
+def test_perf_script_reads_call_graph_output() -> None:
+    rows = _perf_rows(
+        "python3    4242 [001]   100.010000:    1000000 task-clock:u: \n"
+        "\t    7f0000001010 hot_inner+0x18 (/usr/lib/libcompute.so)\n"
+        "\t    550000000100 main+0x10 (/usr/bin/python3)\n"
+        "\n"
+        "python3    4242 [001]   100.011000:    1000000 task-clock:u: \n"
+        "\tffffffff81000000 __schedule+0x2f0 ([kernel.kallsyms])\n"
+        "\t    7f0000001010 hot_inner+0x20 (/usr/lib/libcompute.so)\n"
+        "\t    550000000100 main+0x10 (/usr/bin/python3)\n"
+        "\n"
+    )
+    assert rows["hot_inner"]["samples"] == 1
+    assert rows["hot_inner"]["self_ns"] == 1_000_000
+    assert rows["hot_inner"]["cum_ns"] == 2_000_000
+    assert rows["__schedule"]["module"] == "[kernel.kallsyms]"
+    assert rows["__schedule"]["self_ns"] == 1_000_000
+    assert rows["main"]["cum_ns"] == 2_000_000
+
+
+def test_perf_script_reads_right_aligned_flat_headers() -> None:
+    rows = _perf_rows(
+        "         python3    4242   100.010000:     250000 cycles:u:  "
+        "    7f0000002000 flat_leaf+0x4 (/usr/lib/libio.so)\n"
+        "         python3    4242   100.020000:     250000 cycles:u:  "
+        "    7f0000002000 flat_leaf+0x8 (/usr/lib/libio.so)\n"
+    )
+    assert rows["flat_leaf"]["samples"] == 2
+    assert rows["flat_leaf"]["self_ns"] == 2 * round(1e9 / 99.0)
+
+    clock = _perf_rows(
+        "         python3    4242 [001]   100.010000:    1000000 "
+        "cpu-clock:ppp:      7f0000002000 flat_leaf+0x4 (/usr/lib/libio.so)\n"
+    )
+    assert clock["flat_leaf"]["self_ns"] == 1_000_000
+
+
+def test_perf_script_header_and_frame_lookalikes() -> None:
+    hex_comm = _perf_rows(
+        "            cafe    4242 [001]   100.010000:    1000000 task-clock: "
+        "     7f0000002000 flat_leaf+0x4 (/usr/lib/libio.so)\n"
+    )
+    assert set(hex_comm) == {"flat_leaf"}
+    assert hex_comm["flat_leaf"]["self_ns"] == 1_000_000
+
+    jit = _perf_rows(
+        "python3    4242 [001]   100.010000:    1000000 task-clock: \n"
+        "\t    7f0000001010 run 12 3.5: tick: (/tmp/perf-4242.map)\n"
+    )
+    assert jit["run 12 3.5: tick:"]["self_ns"] == 1_000_000
+
+    trace = _perf_rows(
+        "python3    4242 [001]   100.010000:          1 sched:sched_switch: "
+        "prev_comm=python3 prev_pid=4242 ==> next_comm=swapper/1\n"
+        "\tffffffff81000000 __schedule+0x2f0 ([kernel.kallsyms])\n"
+    )
+    assert trace["__schedule"]["samples"] == 1
+
+
 def test_kineto_jax_chakra_lifecycle_and_conversion(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
