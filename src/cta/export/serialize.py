@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import datetime as datetime_module
 import json
+import math
 import pathlib
 import subprocess
 from typing import Any
@@ -84,6 +85,17 @@ def report_to_dict(report: models.Report) -> dict[str, Any]:
     }
 
 
+def _json_safe(value: object) -> object:
+    """Replaces non-finite floats with nulls without changing the report."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if isinstance(value, dict):
+        return {key: _json_safe(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(item) for item in value]
+    return value
+
+
 def report_to_json(report: models.Report) -> str:
     """Returns a report as indented JSON (see ``report_to_dict``).
 
@@ -91,10 +103,15 @@ def report_to_json(report: models.Report) -> str:
         report: The report to convert.
 
     Returns:
-        The JSON text; values JSON cannot represent are converted with
-        ``str``.
+        JSON text with non-finite floats represented by ``null``. Other
+        unsupported values are converted with ``str``.
     """
-    return json.dumps(report_to_dict(report), indent=2, default=str)
+    return json.dumps(
+        _json_safe(report_to_dict(report)),
+        indent=2,
+        default=str,
+        allow_nan=False,
+    )
 
 
 @writers.register_writer("json")
@@ -103,7 +120,7 @@ def write_json(
 ) -> dict[str, pathlib.Path]:
     """Writes ``report.json``."""
     json_path = out_dir / "report.json"
-    json_path.write_text(report_to_json(report))
+    json_path.write_text(report_to_json(report), encoding="utf-8")
     return {"json": json_path}
 
 
