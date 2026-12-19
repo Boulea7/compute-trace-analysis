@@ -2098,15 +2098,15 @@ def resolve_kineto_launches(
     cdef int64_t[::1] gc = np.ascontiguousarray(gpu_corr_arr, dtype=np.int64)
     cdef Py_ssize_t n_l = lc.shape[0]
     cdef Py_ssize_t n_g = gc.shape[0]
-    cdef object out_ns_arr = np.full(n_g, np.nan, dtype=np.float64)
+    cdef object out_ns_arr = np.full(n_g, -1, dtype=np.int64)
     cdef object out_th_arr = np.full(n_g, -1, dtype=np.int64)
-    cdef double[::1] out_ns = out_ns_arr
+    cdef int64_t[::1] out_ns = out_ns_arr
     cdef int64_t[::1] out_th = out_th_arr
 
     cdef size_t cap = 64
     cdef uint8_t* used = NULL
     cdef int64_t* keys = NULL
-    cdef double* vals_ns = NULL
+    cdef int64_t* vals_ns = NULL
     cdef int64_t* vals_th = NULL
     cdef size_t mask, slot
     cdef Py_ssize_t i
@@ -2120,7 +2120,7 @@ def resolve_kineto_launches(
         cap *= 2
     used = <uint8_t*>calloc(cap, sizeof(uint8_t))
     keys = <int64_t*>malloc(cap * sizeof(int64_t))
-    vals_ns = <double*>malloc(cap * sizeof(double))
+    vals_ns = <int64_t*>malloc(cap * sizeof(int64_t))
     vals_th = <int64_t*>malloc(cap * sizeof(int64_t))
     if used == NULL or keys == NULL or vals_ns == NULL or vals_th == NULL:
         if used != NULL: free(used)
@@ -2140,7 +2140,7 @@ def resolve_kineto_launches(
                     slot = (slot + 1) & mask
                 used[slot] = 1
                 keys[slot] = cid
-                vals_ns[slot] = <double>ls[i]
+                vals_ns[slot] = ls[i]
                 vals_th[slot] = lt[i]
 
             for i in range(n_g):
@@ -2173,13 +2173,13 @@ def resolve_launches_first(
     cdef int64_t[::1] oc = np.ascontiguousarray(op_corr_arr, dtype=np.int64)
     cdef Py_ssize_t n_l = lc.shape[0]
     cdef Py_ssize_t n_o = oc.shape[0]
-    cdef object out_ns_arr = np.full(n_o, np.nan, dtype=np.float64)
-    cdef double[::1] out_ns = out_ns_arr
+    cdef object out_ns_arr = np.full(n_o, -1, dtype=np.int64)
+    cdef int64_t[::1] out_ns = out_ns_arr
 
     cdef size_t cap = 64
     cdef uint8_t* used = NULL
     cdef int64_t* keys = NULL
-    cdef double* vals_ns = NULL
+    cdef int64_t* vals_ns = NULL
     cdef size_t mask, slot
     cdef Py_ssize_t i
     cdef int64_t cid
@@ -2192,7 +2192,7 @@ def resolve_launches_first(
         cap *= 2
     used = <uint8_t*>calloc(cap, sizeof(uint8_t))
     keys = <int64_t*>malloc(cap * sizeof(int64_t))
-    vals_ns = <double*>malloc(cap * sizeof(double))
+    vals_ns = <int64_t*>malloc(cap * sizeof(int64_t))
     if used == NULL or keys == NULL or vals_ns == NULL:
         if used != NULL: free(used)
         if keys != NULL: free(keys)
@@ -2211,7 +2211,7 @@ def resolve_launches_first(
                 if not used[slot]:
                     used[slot] = 1
                     keys[slot] = cid
-                    vals_ns[slot] = <double>ls[i]
+                    vals_ns[slot] = ls[i]
 
             for i in range(n_o):
                 cid = oc[i]

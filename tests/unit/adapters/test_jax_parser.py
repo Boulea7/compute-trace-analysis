@@ -343,7 +343,8 @@ def test_adversarial_semantics_match_python_rules(
     assert cols["op_category"][send_idx] == 1
     assert cols["op_device"][send_idx] == 1
     assert cols["op_stream"][send_idx] == (-5) % (1 << 31)
-    assert np.isnan(cols["op_launch_ns"][send_idx])
+    assert cols["op_launch_ns"].dtype == np.int64
+    assert cols["op_launch_ns"][send_idx] == -1
 
     cpu_idx = op_names.index("cpu_fusion.1")
     assert cols["op_device"][cpu_idx] == 2
@@ -654,3 +655,42 @@ def test_real_h200_fixtures_match_python_golden_across_json_and_xplane(
             else:
                 tables = _ingest_tables(path, tmp_path / f"{mode}_{tag}")
             assert _digest(tables) == expected_digest, (mode, tag)
+
+
+def test_step_at_epoch_keeps_launched_and_unmatched_ops(
+    tmp_path: pathlib.Path,
+) -> None:
+    # At this XPlane line timestamp, float64 rounds down by 68 ns.
+    start = 1_712_345_678_901_234_500
+
+    def metadata(field: int, key: int, name: bytes) -> bytes:
+        return _ld(field, _vi(1, key) + _ld(2, _vi(1, key) + _ld(2, name)))
+
+    def event(offset_ns: int, stat: int = 0) -> bytes:
+        # Offsets and durations are in picoseconds.
+        body = _vi(1, 1) + _vi(2, offset_ns * 1000) + _vi(3, 1000)
+        if stat:
+            body += _ld(4, _vi(1, stat) + _vi(4, 7))
+        return _ld(4, body)
+
+    def plane(device: bytes, line: bytes, events: bytes) -> bytes:
+        data = _vi(1, 1) + _ld(2, line) + _vi(3, start) + events
+        return _ld(
+            1,
+            _vi(1, 1)
+            + _ld(2, device)
+            + _ld(3, data)
+            + metadata(4, 1, b"kernel")
+            + metadata(5, 1, b"step_num")
+            + metadata(5, 2, b"correlation_id"),
+        )
+
+    host = plane(b"/host:CPU", b"python", event(0, 1) + event(0, 2))
+    # Both step endpoints, one outside, and a late kernel launched in-step.
+    ops = event(0) + event(1) + event(2) + event(50, 2)
+    path = tmp_path / "epoch.xplane.pb"
+    path.write_bytes(host + plane(b"/device:GPU:0", b"Stream #7", ops))
+    cols = _parser.read_jax(str(path), "xplane")
+    kernels, _, _, _ = jax_reader._ingest_shard(cols, 0, str(path))
+    assert kernels["start_ns"].to_list() == [start, start + 1, start + 50]
+    assert kernels["step"].to_list() == [7, 7, 7]

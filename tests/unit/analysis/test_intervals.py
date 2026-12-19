@@ -80,3 +80,22 @@ def test_timeline_overlap_matches_naive_reference() -> None:
                 bd.overlap_ns,
                 bd.idle_ns,
             ) == ref
+
+
+def test_missing_launch_uses_exact_gpu_start_across_threads() -> None:
+    start = 1_712_345_678_901_234_500
+    threads = {1: intervals.build_thread_ranges([(start, start + 1, 0)])}
+    # The representable float just before start must not match the thread.
+    before = start - 68
+    for launches in (
+        np.array([-1, -1, before]),
+        np.array([np.nan, np.nan, float(before)]),
+    ):
+        ids = intervals.assign_ranges(
+            threads,
+            np.array([start]),
+            launches,
+            np.array([-1, -1, 1]),
+            np.array([start, start - 1, start]),
+        )
+        assert ids.tolist() == [0, -1, -1]

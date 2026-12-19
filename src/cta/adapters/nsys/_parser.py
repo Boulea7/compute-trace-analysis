@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import array
 from concurrent import futures
-import math
 import os
 import sqlite3
 from typing import Any
@@ -248,14 +247,14 @@ def _process_id(global_id: int | None) -> int:
 
 def _read_launches(
     path: str, tables: set[str]
-) -> dict[tuple[int, int], tuple[float, int]]:
+) -> dict[tuple[int, int], tuple[int, int]]:
     """Reads first-seen launch ``(start_ns, globalTid)`` per activity.
 
     CUDA numbers correlation ids per process, so the key is
     ``(process id, correlationId)``. The first launch of an id is also kept
     under process -1, for exports whose activities name no process.
     """
-    launches: dict[tuple[int, int], tuple[float, int]] = {}
+    launches: dict[tuple[int, int], tuple[int, int]] = {}
     if "CUPTI_ACTIVITY_KIND_RUNTIME" not in tables:
         return launches
     conn = _open_ro(path)
@@ -275,7 +274,7 @@ def _read_launches(
             for corr, tid, start in batch:
                 cid = int(corr)
                 launch = (
-                    math.nan if start is None else float(start),
+                    -1 if start is None else int(start),
                     -1 if tid is None else int(tid),
                 )
                 launches.setdefault((_process_id(tid), cid), launch)
@@ -559,21 +558,21 @@ def read_nsys(path: str) -> dict[str, Any]:
     ) = events
 
     n = len(gpu_name)
-    gpu_launch_ns = np.full(n, np.nan, dtype=np.float64)
+    gpu_launch_ns = np.full(n, -1, dtype=np.int64)
     gpu_launch_thread = np.full(n, -1, dtype=np.int64)
     if launches and n:
-        launch_ns_buf = array.array("d")
+        launch_ns_buf = array.array("q")
         launch_th_buf = array.array("q")
         get_launch = launches.get
         for owner, corr in zip(gpu_process.tolist(), correlations, strict=True):
             hit = None if corr is None else get_launch((owner, corr))
             if hit is None:
-                launch_ns_buf.append(math.nan)
+                launch_ns_buf.append(-1)
                 launch_th_buf.append(-1)
             else:
                 launch_ns_buf.append(hit[0])
                 launch_th_buf.append(hit[1])
-        gpu_launch_ns = _arr_to_np(launch_ns_buf, np.float64)
+        gpu_launch_ns = _arr_to_np(launch_ns_buf, np.int64)
         gpu_launch_thread = _arr_to_np(launch_th_buf, np.int64)
 
     return {

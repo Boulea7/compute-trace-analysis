@@ -252,23 +252,21 @@ def _label_events(
     launch_thread_ids = columns["gpu_launch_thread"][order]
     gpu_start_ns = columns["gpu_start"][order]
     # Launch time, or the GPU start time where the launch is unknown.
-    issue_ns = np.where(np.isnan(launch_ns), gpu_start_ns, launch_ns).astype(
-        np.int64
-    )
+    issue_ns = intervals.launch_or_start(launch_ns, gpu_start_ns)
 
     step_ranges = _ranges_by_thread(step_start, step_end, step_thread)
     scope_ranges = _ranges_by_thread(scope_start, scope_end, scope_thread)
     step_range_ids = intervals.assign_ranges(
         step_ranges,
         step_start,
-        issue_ns.astype(np.float64),
+        issue_ns,
         launch_thread_ids,
         gpu_start_ns,
     )
     scope_range_ids = intervals.assign_ranges(
         scope_ranges,
         scope_start,
-        issue_ns.astype(np.float64),
+        issue_ns,
         launch_thread_ids,
         gpu_start_ns,
     )
@@ -657,7 +655,7 @@ def _ingest_process(
     }
 
 
-@plugins.register_adapter("nsys", version="2.7")
+@plugins.register_adapter("nsys", version="2.8")
 class NsysAdapter:
     """Reads Nsight Systems reports and SQLite exports, one per rank.
 
@@ -667,7 +665,7 @@ class NsysAdapter:
     """
 
     format_name = "nsys"
-    version = "2.7"
+    version = "2.8"
 
     def detect(self, path: pathlib.Path) -> bool:
         """Returns whether a file is an Nsight Systems report or export.
