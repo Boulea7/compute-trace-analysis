@@ -27,7 +27,7 @@ from cta.analysis import network
 _XPROF_HEAD_RE = re.compile(r'\{\s*"displayTimeUnit"\s*:\s*"ns"')
 
 
-@plugins.register_adapter("kineto", version="2.8")
+@plugins.register_adapter("kineto", version="2.9")
 class KinetoAdapter:
     """Reads PyTorch Profiler (Kineto) Chrome traces, one file per rank.
 
@@ -37,7 +37,7 @@ class KinetoAdapter:
     """
 
     format_name = "kineto"
-    version = "2.8"
+    version = "2.9"
 
     def detect(self, path: pathlib.Path) -> bool:
         """Returns whether a file looks like a Kineto Chrome trace.
