@@ -15,6 +15,7 @@ from cta import table_schemas
 from cta.adapters.kineto import reader
 from cta.adapters.nsys import network_ops
 from cta.analysis import network
+from cta.ingest import discovery
 from tests._fixtures import kineto as synth_kineto
 
 REAL_DIR = pathlib.Path(__file__).resolve().parents[2] / "data_real"
@@ -229,7 +230,6 @@ def test_bandwidth_counts_devices_in_the_same_process_group() -> None:
     rows = network.per_operation(pl.concat([gpu, host, other, send])).filter(
         pl.col("op") == "allreduce"
     )
-    # Eight devices give a factor of 2 * 7/8. Each singleton keeps 1.
     weighted = dict(rows.select("api", "weighted_bytes").iter_rows())
     assert weighted == {"nccl": 150_000_000, "mpi": 10_000_000}
     assert network.wait_skew_us(gpu)["skew_us"].to_list() == [0.0]
@@ -240,7 +240,6 @@ def test_wait_skew_pairs_calls_by_rank_and_device() -> None:
     ops = ops.with_columns(
         rank=pl.col("rank") // 2, device=pl.col("device") % 2
     )
-    # The two rounds span 500 and 700 ns across (0, 0), (0, 1), (1, 0).
     skew = network.wait_skew_us(ops.reverse())
     assert skew["skew_us"].to_list() == [pytest.approx(0.6)]
 
@@ -430,6 +429,38 @@ def test_aspect_compares_two_apis(tmp_path: pathlib.Path) -> None:
     pooled = result.details["by_operation"].row(0, named=True)
     assert pooled["key"] == "allreduce|1-16MB"
     assert pooled["nccl_run"] == pytest.approx(2 * pooled["mpi_run"])
+
+
+@pytest.mark.skipif(
+    not any((REAL_DIR / "f" / "annotated").rglob("*.trace.json.gz")),
+    reason="real captures not fetched (python scripts/fetch_real_traces.py f)",
+)
+def test_real_jax_allreduce_pairs_devices_on_one_rank(
+    tmp_path: pathlib.Path,
+) -> None:
+    bundle = discovery.resolve_bundle(REAL_DIR / "f" / "annotated")
+    paths = plugins.ADAPTERS["jax"].ingest(bundle.artifacts["jax"], tmp_path)
+    ops = pl.read_parquet(paths["network_ops"])
+    calls = ops.filter(pl.col("api") == "nccl", pl.col("op") == "allreduce")
+    assert set(calls["rank"]) == {0}
+    assert set(calls["device"]) == {0, 1}
+    by_device = [
+        calls.filter(pl.col("device") == device)
+        .sort("start_ns")
+        .select("start_ns", "duration_ns")
+        .rows()
+        for device in (0, 1)
+    ]
+    spreads = []
+    for (a, da), (b, db) in zip(*by_device, strict=True):
+        assert max(a, b) < min(a + da, b + db)
+        spreads.append(abs(da - db))
+
+    skew = network.wait_skew_us(ops).filter(
+        pl.col("api") == "nccl", pl.col("op") == "allreduce"
+    )
+    assert skew.height == 1
+    assert skew["skew_us"].item() == pytest.approx(np.mean(spreads) / 1e3)
 
 
 @pytest.mark.skipif(
