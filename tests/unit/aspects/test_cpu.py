@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pathlib
 
+import polars as pl
 import pytest
 
 import cta
@@ -114,3 +115,77 @@ def test_cpu_aspect_sampling_and_rank_filter(tmp_path: pathlib.Path) -> None:
     assert "total_calls" not in values
     by_mod = report.to_polars("cpu", table="by_module")
     assert "(unknown)" in by_mod["module"].to_list()
+
+
+@pytest.mark.parametrize("count", ["calls", "samples"])
+def test_cpu_means_include_ranks_missing_a_function(
+    tmp_path: pathlib.Path, count: str
+) -> None:
+    calls, samples = (1, 0) if count == "calls" else (0, 1)
+    directory = _make_cpu_bundle(
+        tmp_path,
+        "run",
+        [
+            ("foo", "a", calls, 10_000_000, 20_000_000, samples, 2),
+            ("foo", "b", calls, 20_000_000, 30_000_000, samples, 2),
+            ("foo", "a", calls, 30_000_000, 40_000_000, samples, 7),
+            ("bar", "a", calls, 20_000_000, 20_000_000, samples, 7),
+        ],
+    )
+    report = cta.analyze(directory, cache_dir=tmp_path / ".cache")
+    values = {
+        row["metric"]: row["run"]
+        for row in report.to_polars("cpu").iter_rows(named=True)
+    }
+    assert values["total_cpu_ms"] == 40
+    assert values[f"total_{count}"] == 2
+    assert values["top1_share_pct"] == 75
+    assert values["top5_share_pct"] == 100
+    funcs = report.to_polars("cpu", table="by_function").sort("name")
+    assert funcs["run"].to_list() == [10, 30]
+    assert funcs["run_count"].to_list() == [0.5, 1.5]
+    cum = report.to_polars("cpu", table="by_cum_time").sort("name")
+    assert cum["run"].to_list() == [10, 45]
+    modules = report.to_polars("cpu", table="by_module").sort("module")
+    assert modules["run"].to_list() == [30, 10]
+
+
+def test_cpu_unranked_table_sums_same_name_across_modules(
+    tmp_path: pathlib.Path,
+) -> None:
+    directory = _make_cpu_bundle(
+        tmp_path,
+        "run",
+        [
+            ("foo", "a", 1, 10_000_000, 15_000_000, 0, 0),
+            ("foo", "b", 1, 20_000_000, 25_000_000, 0, 0),
+        ],
+    )
+    path = directory / "tables" / "cpu_functions.parquet"
+    pl.read_parquet(path).drop("rank").write_parquet(path)
+    report = cta.analyze(directory, cache_dir=tmp_path / ".cache")
+    assert report.to_polars("cpu", table="by_function")["run"].item() == 30
+    assert report.to_polars("cpu", table="by_cum_time")["run"].item() == 40
+
+
+def test_cpu_widens_narrow_columns_before_summing(
+    tmp_path: pathlib.Path,
+) -> None:
+    directory = _make_cpu_bundle(
+        tmp_path,
+        "run",
+        [("foo", "a", 1, 1_500_000_000, 2_000_000_000, 0, r) for r in (1, 2)],
+    )
+    path = directory / "tables" / "cpu_functions.parquet"
+    pl.read_parquet(path).with_columns(
+        pl.col("self_ns", "cum_ns").cast(pl.Int32)
+    ).write_parquet(path)
+    report = cta.analyze(directory, cache_dir=tmp_path / ".cache")
+    values = {
+        row["metric"]: row["run"]
+        for row in report.to_polars("cpu").iter_rows(named=True)
+    }
+    assert values["total_cpu_ms"] == 1500
+    assert values["top1_share_pct"] == 100
+    assert report.to_polars("cpu", table="by_function")["run"].item() == 1500
+    assert report.to_polars("cpu", table="by_cum_time")["run"].item() == 2000

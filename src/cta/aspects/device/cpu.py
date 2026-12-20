@@ -23,7 +23,11 @@ def _read_cpu_table(
     if path is None:
         return pl.DataFrame()
     df = cache.read_table(path)
-    if config.ranks is not None and df.height and "rank" in df.columns:
+    if df.is_empty():
+        return df
+    if "rank" not in df.columns:
+        df = df.with_columns(pl.lit(0).alias("rank"))
+    if config.ranks is not None:
         df = df.filter(pl.col("rank").is_in(list(config.ranks)))
     return df
 
@@ -108,49 +112,49 @@ class CpuAspect(plugins.Aspect):
                 df = _read_cpu_table(table_paths, config)
                 if df.is_empty():
                     continue
-                per_rank_ns = (
-                    df.group_by("rank")
-                    .agg(pl.col("self_ns").sum().alias("ns"))["ns"]
-                    .to_numpy()
+                # Divide by all observed ranks, including those missing a name.
+                ranks = df["rank"].n_unique()
+                df = df.with_columns(
+                    pl.col("self_ns", "cum_ns", "calls", "samples").cast(
+                        pl.Float64
+                    )
                 )
-                total_self_ns = float(df["self_ns"].to_numpy().sum())
-                total_cpu_ms = float(np.mean(per_rank_ns) / 1e6)
-                total_calls = int(df["calls"].to_numpy().sum())
-                total_samples = int(df["samples"].to_numpy().sum())
+                rank_ns_per_ms = 1e6 * ranks
+                total_cpu_ms = float(df["self_ns"].sum()) / rank_ns_per_ms
+                total_calls = float(df["calls"].sum()) / ranks
+                total_samples = float(df["samples"].sum()) / ranks
 
                 metric_values["total_cpu_ms"].append(total_cpu_ms)
                 if total_calls > 0:
                     any_calls = True
-                    metric_values["total_calls"].append(float(total_calls))
+                    metric_values["total_calls"].append(total_calls)
                 if total_samples > 0:
                     any_samples = True
-                    metric_values["total_samples"].append(float(total_samples))
+                    metric_values["total_samples"].append(total_samples)
 
+                self_ms = (pl.col("self_ns").sum() / rank_ns_per_ms).alias(
+                    "self_ms"
+                )
                 by_name = df.group_by("name").agg(
-                    (pl.col("self_ns").sum().cast(pl.Float64) / 1e6).alias(
-                        "self_ms"
-                    ),
-                    (pl.col("cum_ns").max().cast(pl.Float64) / 1e6).alias(
-                        "cum_ms"
-                    ),
-                    pl.col("calls").sum().alias("calls"),
-                    pl.col("samples").sum().alias("samples"),
+                    self_ms,
+                    (pl.col("cum_ns").sum() / rank_ns_per_ms).alias("cum_ms"),
+                    pl.col("calls").sum() / ranks,
+                    pl.col("samples").sum() / ranks,
                 )
                 metric_values["unique_functions"].append(float(by_name.height))
 
-                if total_self_ns > 0:
+                if total_cpu_ms > 0:
                     sorted_self = (
                         by_name["self_ms"]
                         .sort(descending=True)
                         .to_numpy()
                         .astype(np.float64)
                     )
-                    denom_ms = total_self_ns / 1e6
                     metric_values["top1_share_pct"].append(
-                        float(sorted_self[:1].sum() / denom_ms * 100.0)
+                        float(sorted_self[:1].sum() / total_cpu_ms * 100.0)
                     )
                     metric_values["top5_share_pct"].append(
-                        float(sorted_self[:5].sum() / denom_ms * 100.0)
+                        float(sorted_self[:5].sum() / total_cpu_ms * 100.0)
                     )
 
                 trial_funcs.append(
@@ -165,11 +169,7 @@ class CpuAspect(plugins.Aspect):
                         .alias("module")
                     )
                     .group_by("module")
-                    .agg(
-                        (pl.col("self_ns").sum().cast(pl.Float64) / 1e6).alias(
-                            "self_ms"
-                        )
-                    )
+                    .agg(self_ms)
                 )
                 trial_modules.append(by_mod)
 
@@ -180,8 +180,8 @@ class CpuAspect(plugins.Aspect):
                     .group_by("name")
                     .agg(
                         pl.col("self_ms").mean(),
-                        pl.col("calls").mean().round(0).cast(pl.Int64),
-                        pl.col("samples").mean().round(0).cast(pl.Int64),
+                        pl.col("calls").mean(),
+                        pl.col("samples").mean(),
                     )
                 )
             else:
