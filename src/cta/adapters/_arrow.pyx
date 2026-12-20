@@ -5,7 +5,7 @@ Implements the Arrow PyCapsule Interface (``__arrow_c_array__``) for
 ingesting ``(offsets, utf8_bytes)`` string columns into Polars.
 """
 
-from libc.stdint cimport int64_t, uint8_t, uint64_t
+from libc.stdint cimport int64_t, uint8_t
 from libc.stdlib cimport calloc, free
 from cpython.ref cimport PyObject, Py_INCREF, Py_XDECREF
 from cpython.pycapsule cimport PyCapsule_New, PyCapsule_GetPointer
@@ -96,47 +96,38 @@ cdef class LargeStringArray:
     cdef Py_ssize_t _length
 
     def __cinit__(self, object offsets_i64, object data_u8):
-        cdef int64_t[::1] off_view = np.ascontiguousarray(
-            offsets_i64, dtype=np.int64
-        )
-        cdef uint8_t[::1] dat_view = np.ascontiguousarray(
-            data_u8, dtype=np.uint8
-        )
-        if off_view.shape[0] < 1:
+        self._offsets = np.ascontiguousarray(offsets_i64, dtype=np.int64)
+        self._data = np.ascontiguousarray(data_u8, dtype=np.uint8)
+        cdef const int64_t[::1] off = self._offsets
+        cdef Py_ssize_t n = off.shape[0]
+        cdef Py_ssize_t i
+        if n < 1:
             raise ValueError("offsets must have length >= 1")
-        self._offsets = np.asarray(off_view)
-        self._data = np.asarray(dat_view)
-        self._length = off_view.shape[0] - 1
+        if off[0] < 0 or off[n - 1] > self._data.shape[0]:
+            raise ValueError("offsets must lie within the data buffer")
+        for i in range(n - 1):
+            if off[i] > off[i + 1]:
+                raise ValueError("offsets must be non-decreasing")
+        self._length = n - 1
 
     def __arrow_c_array__(self, requested_schema=None):
-        cdef int64_t[::1] off_view = self._offsets
-        cdef uint8_t[::1] dat_view = self._data
+        cdef const int64_t[::1] off_view = self._offsets
+        cdef const uint8_t[::1] dat_view = self._data
         cdef ArrowSchema* schema = <ArrowSchema*>calloc(1, sizeof(ArrowSchema))
         cdef ArrowArray* arr = <ArrowArray*>calloc(1, sizeof(ArrowArray))
         cdef _ArrayPrivate* priv = <_ArrayPrivate*>calloc(
             1, sizeof(_ArrayPrivate)
         )
         if schema == NULL or arr == NULL or priv == NULL:
-            if schema != NULL:
-                free(schema)
-            if arr != NULL:
-                free(arr)
-            if priv != NULL:
-                free(priv)
+            free(schema)
+            free(arr)
+            free(priv)
             raise MemoryError()
 
         schema.format = "U"  # Arrow LargeUtf8 (int64 offsets)
         schema.name = ""
-        schema.metadata = NULL
-        schema.flags = 0
-        schema.n_children = 0
-        schema.children = NULL
-        schema.dictionary = NULL
         schema.release = _release_schema
-        schema.private_data = NULL
 
-        Py_INCREF(self._offsets)
-        Py_INCREF(self._data)
         priv.offsets_owner = <PyObject*>self._offsets
         priv.data_owner = <PyObject*>self._data
         priv.buffers[0] = NULL
@@ -146,50 +137,35 @@ cdef class LargeStringArray:
         )
 
         arr.length = self._length
-        arr.null_count = 0
-        arr.offset = 0
         arr.n_buffers = 3
-        arr.n_children = 0
         arr.buffers = priv.buffers
-        arr.children = NULL
-        arr.dictionary = NULL
         arr.release = _release_array
         arr.private_data = priv
 
-        schema_cap = PyCapsule_New(
-            schema, "arrow_schema", _schema_capsule_destructor
-        )
-        array_cap = PyCapsule_New(
-            arr, "arrow_array", _array_capsule_destructor
-        )
+        try:
+            schema_cap = PyCapsule_New(
+                schema, "arrow_schema", _schema_capsule_destructor
+            )
+        except BaseException:
+            free(schema)
+            free(arr)
+            free(priv)
+            raise
+        try:
+            array_cap = PyCapsule_New(
+                arr, "arrow_array", _array_capsule_destructor
+            )
+        except BaseException:
+            free(arr)
+            free(priv)
+            raise
+        Py_INCREF(self._offsets)
+        Py_INCREF(self._data)
         return (schema_cap, array_cap)
 
 
 def large_string_from_ends(object ends, object byte_buf) -> LargeStringArray:
     """Builds a zero-copy Arrow LargeString wrapper from end offsets + bytes."""
-    cdef object ends_arr = np.ascontiguousarray(ends)
-    cdef Py_ssize_t n = ends_arr.shape[0]
-    cdef object offsets_arr = np.empty(n + 1, dtype=np.int64)
-    cdef int64_t[::1] out = offsets_arr
-    cdef int64_t[::1] src_i64
-    cdef uint64_t[::1] src_u64
-    cdef Py_ssize_t i
-
-    out[0] = 0
-    if n > 0:
-        if ends_arr.dtype == np.int64:
-            src_i64 = ends_arr
-            with nogil:
-                for i in range(n):
-                    out[i + 1] = src_i64[i]
-        elif ends_arr.dtype == np.uint64:
-            src_u64 = ends_arr
-            with nogil:
-                for i in range(n):
-                    out[i + 1] = <int64_t>src_u64[i]
-        else:
-            src_i64 = np.ascontiguousarray(ends_arr, dtype=np.int64)
-            with nogil:
-                for i in range(n):
-                    out[i + 1] = src_i64[i]
-    return LargeStringArray(offsets_arr, byte_buf)
+    offsets = np.zeros(len(ends) + 1, dtype=np.int64)
+    offsets[1:] = ends
+    return LargeStringArray(offsets, byte_buf)
