@@ -197,6 +197,36 @@ def test_cached_tables_stay_in_session_ram_under_entry_paths(
         assert list(session._tables) == [paths["demo"].resolve()]
 
 
+def test_sampled_digest_changes_when_an_unsampled_byte_changes(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cache, "_FULL_HASH_LIMIT", 1024)
+    monkeypatch.setattr(cache, "_SAMPLE_CHUNK", 16)
+    trace = tmp_path / "trace.bin"
+    data = bytearray(4096)
+    trace.write_bytes(data)
+    os.utime(trace, ns=(1_000_000_000, 1_000_000_000))
+    artifact = models.TraceArtifact(format="fake", paths=(trace,))
+    before = cache.compute_artifact_digest(artifact, "1.0")
+
+    data[100] = 1
+    trace.write_bytes(data)
+    os.utime(trace, ns=(2_000_000_000, 2_000_000_000))
+    after = cache.compute_artifact_digest(artifact, "1.0")
+
+    assert before != after
+
+
+def test_full_hash_digest_ignores_mtime(tmp_path: pathlib.Path) -> None:
+    trace = tmp_path / "trace.bin"
+    trace.write_bytes(b"trace")
+    artifact = models.TraceArtifact(format="fake", paths=(trace,))
+    os.utime(trace, ns=(1, 1))
+    before = cache.compute_artifact_digest(artifact, "1.0")
+    os.utime(trace, ns=(2, 2))
+    assert cache.compute_artifact_digest(artifact, "1.0") == before
+
+
 def test_losing_a_race_returns_the_winners_tables_from_ram(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -124,28 +124,46 @@ def active_session() -> TableSession | None:
 
 
 def compute_artifact_digest(
-    artifact: models.TraceArtifact, adapter_version: str
+    artifact: models.TraceArtifact,
+    adapter_version: str,
 ) -> str:
-    """Computes the cache key of an artifact from its files and adapter."""
+    """Computes the cache key of an artifact from its files and adapter.
+
+    Files up to 4 MiB are hashed in full. Larger files are sampled, so their
+    modification time is hashed as well to catch edits between the samples.
+
+    Args:
+        artifact: The trace files to key.
+        adapter_version: Version of the adapter that reads them.
+
+    Returns:
+        A 32-character hex digest.
+    """
     hasher = hashlib.blake2b(digest_size=16)
     hasher.update(
         f"{artifact.format}:{adapter_version}:{artifact.world_size}".encode()
     )
     for path in sorted(artifact.paths):
-        size = path.stat().st_size
-        hasher.update(f"{path.name}:{size}".encode())
-        with path.open("rb") as fh:
-            if size <= _FULL_HASH_LIMIT:
-                while chunk := fh.read(_READ_CHUNK):
-                    hasher.update(chunk)
-            else:
-                hasher.update(fh.read(_SAMPLE_CHUNK))
-                for i in range(1, _INTERIOR_SAMPLES + 1):
-                    fh.seek(size * i // (_INTERIOR_SAMPLES + 1))
-                    hasher.update(fh.read(_SAMPLE_CHUNK))
-                fh.seek(max(0, size - _SAMPLE_CHUNK))
-                hasher.update(fh.read(_SAMPLE_CHUNK))
+        _hash_file(hasher, path)
     return hasher.hexdigest()
+
+
+def _hash_file(hasher: hashlib.blake2b, path: pathlib.Path) -> None:
+    stat = path.stat()
+    size = stat.st_size
+    hasher.update(f"{path.name}:{size}".encode())
+    with path.open("rb") as fh:
+        if size <= _FULL_HASH_LIMIT:
+            while chunk := fh.read(_READ_CHUNK):
+                hasher.update(chunk)
+            return
+        hasher.update(f":{stat.st_mtime_ns}".encode())
+        hasher.update(fh.read(_SAMPLE_CHUNK))
+        for i in range(1, _INTERIOR_SAMPLES + 1):
+            fh.seek(size * i // (_INTERIOR_SAMPLES + 1))
+            hasher.update(fh.read(_SAMPLE_CHUNK))
+        fh.seek(max(0, size - _SAMPLE_CHUNK))
+        hasher.update(fh.read(_SAMPLE_CHUNK))
 
 
 class CacheStore:
