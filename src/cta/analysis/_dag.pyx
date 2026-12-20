@@ -234,6 +234,11 @@ cdef class VertexIndex:
         const uint64_t[::1] e_dst,
     ) -> tuple[cnp.ndarray, cnp.ndarray]:
         """Resolves intra-rank edges [begin, end) to vertex-id arrays without GIL."""
+        cdef Py_ssize_t m = e_rank.shape[0]
+        if e_src.shape[0] != m or e_dst.shape[0] != m:
+            raise ValueError("per-edge arrays must have the same length")
+        if begin < 0 or begin > end or end > m:
+            raise ValueError("need 0 <= begin <= end <= len(e_rank)")
         cdef Py_ssize_t count = end - begin
         if count <= 0 or self.n_verts == 0:
             return np.empty(0, dtype=np.uint32), np.empty(0, dtype=np.uint32)
@@ -364,6 +369,13 @@ def link_point_to_point(
 ) -> tuple[cnp.ndarray, cnp.ndarray]:
     """Pairs the k-th send with the k-th recv per (src_rank, dst_rank, tag)."""
     cdef Py_ssize_t n = is_send.shape[0]
+    if (
+        is_recv.shape[0] != n
+        or src_rank.shape[0] != n
+        or dst_rank.shape[0] != n
+        or tag.shape[0] != n
+    ):
+        raise ValueError("per-vertex arrays must have the same length")
     if n == 0:
         return np.empty(0, dtype=np.uint32), np.empty(0, dtype=np.uint32)
 

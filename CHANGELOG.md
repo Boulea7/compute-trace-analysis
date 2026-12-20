@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The Cython kernels behind timeline overlap, innermost-range lookup, launch resolution, GOAL piece parsing and DAG edge linking now check their inputs. Before, they trusted array lengths, block and byte ranges and parent indices, so a mismatched call read or wrote past the end of a buffer and could crash the process, and a parent cycle made the range walk loop forever. These calls now raise `ValueError`, or `OverflowError` for a negative GOAL byte offset. The launch resolvers also accept read-only NumPy arrays (#16).
+
 - The Arrow string exporter now checks its offsets before handing them to Polars. Before, offsets that went backwards, started below zero or ran past the end of the bytes were passed through as they were, and Polars read outside the buffer and crashed. A `uint64` end above `INT64_MAX` wrapped round to a negative offset in the same way. These offsets now raise `ValueError`. Read-only NumPy arrays are accepted, and a failed export no longer leaks memory (#15).
 
 - A sidecar's raw files are now staged next to the primary profiler's, not inside them. Before, a primary that searches its raw directory picked up the sidecar's files too, so `cta profile chakra --sidecar jtop` crashed when it read `jtop_samples.json` as a Chakra trace. With `--keep-raw` the sidecar's files still end up in `<out_dir>/raw/sidecar/` (#13).

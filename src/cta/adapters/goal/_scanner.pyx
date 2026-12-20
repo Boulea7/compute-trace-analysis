@@ -829,6 +829,8 @@ def parse_piece(
     cdef int err = _ERR_NONE
     cdef size_t idx
 
+    if begin > end or end > <size_t>data.shape[0]:
+        raise ValueError("need begin <= end <= len(data)")
     if not _lmap_init(&labels):
         _lmap_free(&labels)
         raise MemoryError()

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from cta.analysis import _intervals
 from cta.analysis import intervals
@@ -99,3 +100,53 @@ def test_missing_launch_uses_exact_gpu_start_across_threads() -> None:
             np.array([start, start - 1, start]),
         )
         assert ids.tolist() == [0, -1, -1]
+
+
+def _i64(*values: int) -> np.ndarray:
+    return np.array(values, dtype=np.int64)
+
+
+def test_timeline_overlap_rejects_mismatched_lengths() -> None:
+    with pytest.raises(ValueError, match="compute_starts and compute_ends"):
+        _intervals.timeline_overlap(
+            _i64(0, 10), _i64(5), _i64(), _i64(), False, 0, False, 0
+        )
+    with pytest.raises(ValueError, match="comm_starts and comm_ends"):
+        _intervals.timeline_overlap(
+            _i64(), _i64(), _i64(0), _i64(5, 9), False, 0, False, 0
+        )
+
+
+@pytest.mark.parametrize(
+    ("parent", "latest", "miss"),
+    [
+        (_i64(1, 0), _i64(1), _i64(0)),
+        (_i64(-1, 0), _i64(1), _i64(3)),
+        (_i64(-1, 0), _i64(2), _i64(0)),
+        (_i64(-1, -2), _i64(1), _i64(0)),
+    ],
+)
+def test_innermost_range_walk_rejects_bad_indices(
+    parent: np.ndarray, latest: np.ndarray, miss: np.ndarray
+) -> None:
+    out = np.full(1, -1, dtype=np.int64)
+    with pytest.raises(ValueError, match="outside the ranges"):
+        _intervals.innermost_range_walk(
+            parent, _i64(0, 0), _i64(7, 8), _i64(5), latest, miss, out
+        )
+
+
+def test_innermost_range_walk_rejects_mismatched_lengths() -> None:
+    out = np.full(1, -1, dtype=np.int64)
+    with pytest.raises(ValueError, match="parent, ends and range_ids"):
+        _intervals.innermost_range_walk(
+            _i64(-1), _i64(0, 1), _i64(7), _i64(5), _i64(0), _i64(0), out
+        )
+    with pytest.raises(ValueError, match="latest and out_range_ids"):
+        _intervals.innermost_range_walk(
+            _i64(-1), _i64(0), _i64(7), _i64(5), _i64(0, 0), _i64(0), out
+        )
+    with pytest.raises(ValueError, match="miss_indices and miss_query_ns"):
+        _intervals.innermost_range_walk(
+            _i64(-1), _i64(0), _i64(7), _i64(5, 6), _i64(0), _i64(0), out
+        )

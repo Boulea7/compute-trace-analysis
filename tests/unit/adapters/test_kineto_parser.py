@@ -634,3 +634,34 @@ def test_last_kineto_launch_preserves_nanoseconds() -> None:
     )
     assert launches.tolist() == [start, -1]
     assert threads.tolist() == [3, -1]
+
+
+def test_launch_resolvers_reject_mismatched_lengths() -> None:
+    with pytest.raises(ValueError, match="same length"):
+        _json_events.resolve_kineto_launches(
+            np.array([1, 2]), np.array([10]), np.array([0]), np.array([2])
+        )
+    with pytest.raises(ValueError, match="same length"):
+        _json_events.resolve_kineto_launches(
+            np.array([1, 2]), np.array([10, 20]), np.array([0]), np.array([2])
+        )
+    with pytest.raises(ValueError, match="same length"):
+        _json_events.resolve_launches_first(
+            np.array([1, 2]), np.array([10]), np.array([2])
+        )
+
+
+def test_launch_resolvers_accept_read_only_arrays() -> None:
+    corr = np.array([1, 2], dtype=np.int64)
+    start = np.array([10, 20], dtype=np.int64)
+    thread = np.array([3, 4], dtype=np.int64)
+    query = np.array([2, 5], dtype=np.int64)
+    for array in (corr, start, thread, query):
+        array.setflags(write=False)
+    launches, threads = _json_events.resolve_kineto_launches(
+        corr, start, thread, query
+    )
+    assert launches.tolist() == [20, -1]
+    assert threads.tolist() == [4, -1]
+    first = _json_events.resolve_launches_first(corr, start, query)
+    assert first.tolist() == [20, -1]

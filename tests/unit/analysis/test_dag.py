@@ -11,9 +11,11 @@ from collections.abc import Sequence
 import random
 import warnings
 
+import numpy as np
 import polars as pl
 import pytest
 
+from cta.analysis import _dag
 from cta.analysis import dag
 
 _NOMINAL_COLLECTIVE_NS = (
@@ -403,3 +405,31 @@ def test_the_edges_do_not_depend_on_the_thread_count() -> None:
         return sources.tolist(), destinations.tolist()
 
     assert build(1) == build(8)
+
+
+def _u64(*values: int) -> np.ndarray:
+    return np.array(values, dtype=np.uint64)
+
+
+def test_link_point_to_point_rejects_mismatched_lengths() -> None:
+    with pytest.raises(ValueError, match="same length"):
+        _dag.link_point_to_point(
+            np.array([1, 0], dtype=np.uint8),
+            np.array([0], dtype=np.uint8),
+            np.array([0], dtype=np.int64),
+            np.array([1], dtype=np.int64),
+            np.array([0], dtype=np.int64),
+        )
+
+
+@pytest.mark.parametrize(("begin", "end"), [(0, 2), (-1, 1), (1, 0)])
+def test_lookup_block_rejects_out_of_range_blocks(begin: int, end: int) -> None:
+    index = _dag.VertexIndex(_u64(0), _u64(0))
+    with pytest.raises(ValueError, match="begin <= end"):
+        index.lookup_block(begin, end, _u64(0), _u64(0), _u64(0))
+
+
+def test_lookup_block_rejects_mismatched_edge_arrays() -> None:
+    index = _dag.VertexIndex(_u64(0), _u64(0))
+    with pytest.raises(ValueError, match="same length"):
+        index.lookup_block(0, 1, _u64(0, 0), _u64(0), _u64(0, 0))
