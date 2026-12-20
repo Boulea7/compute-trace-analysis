@@ -163,6 +163,10 @@ class Registry(Mapping[str, T]):
 class TraceAdapter(Protocol):
     """Reads one trace format into Parquet tables.
 
+    An adapter that also reads files outside ``artifact.paths`` can define
+    ``referenced_paths(artifact) -> Iterable[pathlib.Path]``. The ingest cache
+    then hashes those files too, so editing one invalidates the cached tables.
+
     Attributes:
         format_name: Name of the format, set at registration.
         version: Adapter version; part of the cache key, so bumping it
