@@ -171,7 +171,7 @@ class ProfileSession:
         )
         sidecar_ctx: base.ProfilerContext | None = None
         if sidecar is not None:
-            sc_raw = primary_raw / "sidecar"
+            sc_raw = stage_root / "sidecar_raw"
             sc_raw.mkdir(parents=True, exist_ok=True)
             sc_tables = stage_root / "sidecar_tables"
             sc_tables.mkdir(parents=True, exist_ok=True)
@@ -269,6 +269,7 @@ class ProfileSession:
         assert self._primary is not None
         assert self._primary_ctx is not None
         assert self._out_dir is not None
+        sc_raw = self._sidecar_ctx.raw_dir if self._sidecar_ctx else None
 
         duration_s = (time.perf_counter_ns() - self._start_ns) / 1e9
         stop_error: BaseException | None = None
@@ -293,6 +294,7 @@ class ProfileSession:
                     existed_before=self._existed_before,
                     raw_dir=self._primary_ctx.raw_dir,
                     keep_raw=self._keep_raw,
+                    sidecar_raw_dir=sc_raw,
                 )
                 if exc_type is None and stop_error is not None:
                     raise stop_error
@@ -332,6 +334,7 @@ class ProfileSession:
                 metadata=self._metadata,
                 raw_dir=self._primary_ctx.raw_dir,
                 keep_raw=self._keep_raw,
+                sidecar_raw_dir=sc_raw,
                 world_size=base.launcher_rank()[1],
             )
             resolved_bundle = discovery.resolve_bundle(self._out_dir)
@@ -354,6 +357,7 @@ class ProfileSession:
                     existed_before=self._existed_before,
                     raw_dir=self._primary_ctx.raw_dir,
                     keep_raw=self._keep_raw,
+                    sidecar_raw_dir=sc_raw,
                 )
             raise
         finally:
@@ -513,8 +517,8 @@ def profile_command(
             label=run_label,
         )
         sidecar_ctx: base.ProfilerContext | None = None
+        sc_raw = stage_root / "sidecar_raw"
         if sidecar_obj is not None:
-            sc_raw = raw_dir / "sidecar"
             sc_raw.mkdir(parents=True, exist_ok=True)
             sc_tables = stage_root / "sidecar_tables"
             sc_tables.mkdir(parents=True, exist_ok=True)
@@ -569,6 +573,7 @@ def profile_command(
                 existed_before=existed_before,
                 raw_dir=raw_dir,
                 keep_raw=keep_raw,
+                sidecar_raw_dir=sc_raw,
             )
             raise
 
@@ -591,6 +596,7 @@ def profile_command(
                 existed_before=existed_before,
                 raw_dir=raw_dir,
                 keep_raw=keep_raw,
+                sidecar_raw_dir=sc_raw,
             )
             raise base.ProfileCommandError(
                 completed.returncode, cmd_tuple, primary_name
@@ -601,6 +607,7 @@ def profile_command(
                 existed_before=existed_before,
                 raw_dir=raw_dir,
                 keep_raw=keep_raw,
+                sidecar_raw_dir=sc_raw,
             )
             raise stop_error
 
@@ -635,6 +642,7 @@ def profile_command(
                 metadata=metadata,
                 raw_dir=raw_dir,
                 keep_raw=keep_raw,
+                sidecar_raw_dir=sc_raw,
                 world_size=base.launcher_rank()[1],
             )
             resolved_bundle = discovery.resolve_bundle(resolved_out_dir)
@@ -655,5 +663,6 @@ def profile_command(
                 existed_before=existed_before,
                 raw_dir=raw_dir,
                 keep_raw=keep_raw,
+                sidecar_raw_dir=sc_raw,
             )
             raise
