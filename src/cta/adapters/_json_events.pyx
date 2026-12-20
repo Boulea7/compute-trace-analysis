@@ -2119,12 +2119,22 @@ def resolve_kineto_launches(
     object gpu_corr_arr,
 ):
     """Maps ``gpu_corr`` to ``(gpu_launch_ns, gpu_launch_thread)`` in C."""
-    cdef int64_t[::1] lc = np.ascontiguousarray(l_corr_arr, dtype=np.int64)
-    cdef int64_t[::1] ls = np.ascontiguousarray(l_start_arr, dtype=np.int64)
-    cdef int64_t[::1] lt = np.ascontiguousarray(l_thread_arr, dtype=np.int64)
-    cdef int64_t[::1] gc = np.ascontiguousarray(gpu_corr_arr, dtype=np.int64)
+    cdef const int64_t[::1] lc = np.ascontiguousarray(
+        l_corr_arr, dtype=np.int64
+    )
+    cdef const int64_t[::1] ls = np.ascontiguousarray(
+        l_start_arr, dtype=np.int64
+    )
+    cdef const int64_t[::1] lt = np.ascontiguousarray(
+        l_thread_arr, dtype=np.int64
+    )
+    cdef const int64_t[::1] gc = np.ascontiguousarray(
+        gpu_corr_arr, dtype=np.int64
+    )
     cdef Py_ssize_t n_l = lc.shape[0]
     cdef Py_ssize_t n_g = gc.shape[0]
+    if ls.shape[0] != n_l or lt.shape[0] != n_l:
+        raise ValueError("launch arrays must have the same length")
     cdef object out_ns_arr = np.full(n_g, -1, dtype=np.int64)
     cdef object out_th_arr = np.full(n_g, -1, dtype=np.int64)
     cdef int64_t[::1] out_ns = out_ns_arr
@@ -2195,11 +2205,19 @@ def resolve_launches_first(
     object op_corr_arr,
 ):
     """Maps ``op_corr`` -> ``op_launch_ns`` in ``nogil`` C (first launch wins)."""
-    cdef int64_t[::1] lc = np.ascontiguousarray(l_corr_arr, dtype=np.int64)
-    cdef int64_t[::1] ls = np.ascontiguousarray(l_start_arr, dtype=np.int64)
-    cdef int64_t[::1] oc = np.ascontiguousarray(op_corr_arr, dtype=np.int64)
+    cdef const int64_t[::1] lc = np.ascontiguousarray(
+        l_corr_arr, dtype=np.int64
+    )
+    cdef const int64_t[::1] ls = np.ascontiguousarray(
+        l_start_arr, dtype=np.int64
+    )
+    cdef const int64_t[::1] oc = np.ascontiguousarray(
+        op_corr_arr, dtype=np.int64
+    )
     cdef Py_ssize_t n_l = lc.shape[0]
     cdef Py_ssize_t n_o = oc.shape[0]
+    if ls.shape[0] != n_l:
+        raise ValueError("launch arrays must have the same length")
     cdef object out_ns_arr = np.full(n_o, -1, dtype=np.int64)
     cdef int64_t[::1] out_ns = out_ns_arr
 

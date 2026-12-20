@@ -20,17 +20,41 @@ def innermost_range_walk(
 ) -> None:
     """Walks enclosing parents for queries whose latest-starting range ended."""
     cdef Py_ssize_t k, n_miss = miss_indices.shape[0]
-    cdef Py_ssize_t idx
-    cdef int64_t q, anc
+    cdef Py_ssize_t n = parent.shape[0], m = out_range_ids.shape[0]
+    if ends.shape[0] != n or range_ids.shape[0] != n:
+        raise ValueError("parent, ends and range_ids must have the same length")
+    if latest.shape[0] != m:
+        raise ValueError("latest and out_range_ids must have the same length")
+    if miss_query_ns.shape[0] != n_miss:
+        raise ValueError(
+            "miss_indices and miss_query_ns must have the same length"
+        )
+    cdef int64_t idx, cur, anc, q
+    cdef bint bad = False
     with nogil:
         for k in range(n_miss):
-            idx = <Py_ssize_t>miss_indices[k]
+            idx = miss_indices[k]
+            if idx < 0 or idx >= m:
+                bad = True
+                break
+            cur = latest[idx]
+            if cur < 0 or cur >= n:
+                bad = True
+                break
             q = miss_query_ns[k]
-            anc = parent[latest[idx]]
-            while anc >= 0 and q > ends[anc]:
-                anc = parent[anc]
+            anc = parent[cur]
+            while anc >= 0 and anc < cur and q > ends[anc]:
+                cur = anc
+                anc = parent[cur]
+            if anc < -1 or anc >= cur:
+                bad = True
+                break
             if anc >= 0:
                 out_range_ids[idx] = range_ids[anc]
+    if bad:
+        raise ValueError(
+            "miss_indices, latest or parent points outside the ranges"
+        )
 
 
 def nesting_parents(
@@ -207,6 +231,12 @@ def timeline_overlap(
     cdef int64_t overlap_ns = 0, compute_only_ns = 0, comm_only_ns = 0, idle_ns
     cdef bint have_bounds = False
     cdef _OverlapEvent* evs = NULL
+    if compute_ends.shape[0] != nc:
+        raise ValueError(
+            "compute_starts and compute_ends must have the same length"
+        )
+    if comm_ends.shape[0] != nm:
+        raise ValueError("comm_starts and comm_ends must have the same length")
 
     with nogil:
         for i in range(nc):
