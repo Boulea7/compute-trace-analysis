@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Kineto now groups PyTorch's coalesced all-gather and reduce-scatter, `all_to_allv` and `gather_single` with their base operations. Coalesced all-gather counts output bytes instead of input bytes. Adapter 2.9 refreshes cached results (#83).
+
 - jtop interpolates missing timestamps between samples, treats unavailable sensor readings as zero and counts CPU cores that appear later in the trace. Adapter 1.4 refreshes cached results (#48).
 
 - The Kineto JSON parser raises `MemoryError` when it runs out of memory while setting up a chunk. Before, it could call `free()` on uninitialised pointers and crash the process (#14).

@@ -88,6 +88,35 @@ def test_collective_metadata_sets_operation_and_bytes() -> None:
     assert ops["group_size"].to_list() == [2, 2]
 
 
+def test_pytorch_collective_aliases_use_base_ops_and_message_sizes() -> None:
+    collective = pl.DataFrame(
+        {
+            "row": [0, 1, 2, 3],
+            "collective": [
+                "allgather_into_tensor_coalesced",
+                "reduce_scatter_tensor_coalesced",
+                "all_to_allv",
+                "gather_single",
+            ],
+            "dtype": ["Float"] * 4,
+            "group": ["0"] * 4,
+            "in_elems": [1000, 4000, 1000, 1000],
+            "out_elems": [4000, 1000, 1000, 4000],
+            "group_size": [4] * 4,
+        }
+    )
+    ops = network.ops_from_kernels(
+        _kernels(["ncclDevKernel_Generic_1(x)"] * 4), collective
+    )
+    assert ops["op"].to_list() == [
+        "allgather",
+        "reducescatter",
+        "alltoall",
+        "gather",
+    ]
+    assert ops["bytes"].to_list() == [16000, 16000, 4000, 4000]
+
+
 def test_busbw_factors_and_buckets() -> None:
     assert network.busbw_factor("allreduce", 4) == pytest.approx(1.5)
     assert network.busbw_factor("allgather", 4) == pytest.approx(0.75)

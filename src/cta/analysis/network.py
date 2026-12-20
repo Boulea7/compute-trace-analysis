@@ -20,9 +20,13 @@ _OP_ALIASES = {
     "allgatherbase": "allgather",
     "allgathercoalesced": "allgather",
     "allgatherintotensor": "allgather",
+    "allgatherintotensorcoalesced": "allgather",
     "reducescatterbase": "reducescatter",
     "reducescattertensor": "reducescatter",
+    "reducescattertensorcoalesced": "reducescatter",
     "alltoallbase": "alltoall",
+    "alltoallv": "alltoall",
+    "gathersingle": "gather",
     "allreducecoalesced": "allreduce",
     "sendrecv": "sendrecv",
 }
