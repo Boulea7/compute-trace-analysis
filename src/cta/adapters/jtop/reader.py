@@ -8,6 +8,7 @@ and the cumulative energy integrated from the total power.
 from __future__ import annotations
 
 import datetime as datetime_module
+import math
 import pathlib
 import re
 from typing import Any
@@ -58,28 +59,45 @@ def _parse_timestamps_to_seconds(raw_timestamps: list[Any]) -> np.ndarray:
     ISO-8601 strings are parsed; numbers are epoch timestamps whose unit (ns,
     us, ms or s) is inferred from their magnitude. If the first timestamp is
     missing, or the strings are not all ISO-8601, samples are taken to be one
-    second apart.
+    second apart. Interpolate gaps between valid times and hold the last
+    timestamp for trailing missing samples.
     """
     num_samples = len(raw_timestamps)
     if num_samples == 0:
         return np.empty(0, dtype=np.float64)
     if raw_timestamps[0] is None:
         return np.arange(num_samples, dtype=np.float64)
-    if isinstance(raw_timestamps[0], str):
+    is_iso = isinstance(raw_timestamps[0], str)
+    if is_iso:
         parse_iso = datetime_module.datetime.fromisoformat
         try:
-            epoch_s = np.array(
+            values = np.array(
                 [
                     parse_iso(str(timestamp)).timestamp()
+                    if timestamp is not None
+                    else np.nan
                     for timestamp in raw_timestamps
                 ],
                 dtype=np.float64,
             )
-            return epoch_s - epoch_s[0]
         except ValueError:
             return np.arange(num_samples, dtype=np.float64)
+    else:
+        values = np.asarray(raw_timestamps, dtype=np.float64)
 
-    values = np.asarray(raw_timestamps, dtype=np.float64)
+    valid = np.isfinite(values)
+    if not valid[0]:
+        return np.arange(num_samples, dtype=np.float64)
+    if not valid.all():
+        anchors = np.flatnonzero(valid)
+        if len(anchors) < 2:
+            return np.arange(num_samples, dtype=np.float64)
+        values[~valid] = np.interp(
+            np.flatnonzero(~valid), anchors, values[valid]
+        )
+    if is_iso:
+        return values - values[0]
+
     if values[0] != 0:
         magnitude = abs(float(values[0]))
     else:
@@ -97,6 +115,15 @@ def _parse_timestamps_to_seconds(raw_timestamps: list[Any]) -> np.ndarray:
     return (values - values[0]) * seconds_per_unit
 
 
+def _sensor_value(raw: Any) -> float:
+    """Treat unavailable readings such as OFF as zero."""
+    try:
+        value = float(raw)
+    except (ValueError, TypeError):
+        return 0.0
+    return value if math.isfinite(value) else 0.0
+
+
 def _pick_power_watts(sample: dict[str, Any], keys: tuple[str, ...]) -> float:
     """Returns the first power rail in ``keys`` present in a sample, in watts.
 
@@ -104,7 +131,7 @@ def _pick_power_watts(sample: dict[str, Any], keys: tuple[str, ...]) -> float:
     """
     for key in keys:
         if key in sample and sample[key] is not None:
-            value = float(sample[key])
+            value = _sensor_value(sample[key])
             # Standard jtop exports power rails in mW (e.g. 1500..60000 mW)
             # unless the sample explicitly says its unit is W.
             unit = str(sample.get("power_unit", "mW")).lower()
@@ -133,9 +160,6 @@ def _cumulative_energy_j(
 
 def _samples_frame(records: list[dict[str, Any]], device: int) -> pl.DataFrame:
     """Builds the ``samples`` rows of one jtop export (a non-empty list)."""
-    cpu_core_keys = sorted(
-        key for key in records[0] if _CPU_CORE_RE.match(str(key))
-    )
     raw_timestamps = [record.get("time") for record in records]
     elapsed_s = _parse_timestamps_to_seconds(raw_timestamps)
 
@@ -152,24 +176,24 @@ def _samples_frame(records: list[dict[str, Any]], device: int) -> pl.DataFrame:
     for i, record in enumerate(records):
         # A powered-down core reads "OFF" and does not count.
         core_utils = [
-            float(record.get(key) or 0.0)
-            for key in cpu_core_keys
-            if record.get(key) != "OFF"
+            _sensor_value(value)
+            for key, value in record.items()
+            if _CPU_CORE_RE.match(key) and value != "OFF"
         ]
         if core_utils:
             cpu_util_pct[i] = sum(core_utils) / len(core_utils)
         gpu_util = record.get("GPU", record.get("gpu_utilization", 0.0))
-        gpu_util_pct[i] = float(gpu_util or 0.0)
+        gpu_util_pct[i] = _sensor_value(gpu_util)
         gpu_mem = record.get("gpu_memory_usage", record.get("GPU_MEM", 0.0))
-        gpu_mem_mb[i] = float(gpu_mem or 0.0)
+        gpu_mem_mb[i] = _sensor_value(gpu_mem)
         ram = record.get("RAM", record.get("ram_usage", 0.0))
-        ram_mb[i] = float(ram or 0.0)
+        ram_mb[i] = _sensor_value(ram)
         swap = record.get("SWAP", record.get("swap_memory_usage", 0.0))
-        swap_mb[i] = float(swap or 0.0)
+        swap_mb[i] = _sensor_value(swap)
         gpu_temp = record.get(
             "Temp gpu", record.get("Temp GPU", record.get("Temp tj", 0.0))
         )
-        gpu_temp_c[i] = float(gpu_temp or 0.0)
+        gpu_temp_c[i] = _sensor_value(gpu_temp)
         power_total_w[i] = _pick_power_watts(record, _TOTAL_POWER_KEYS)
         power_gpu_w[i] = _pick_power_watts(record, _GPU_POWER_KEYS)
 
@@ -193,7 +217,7 @@ def _samples_frame(records: list[dict[str, Any]], device: int) -> pl.DataFrame:
     )
 
 
-@plugins.register_adapter("jtop", version="1.3")
+@plugins.register_adapter("jtop", version="1.4")
 class JtopAdapter:
     """Reads jtop JSON telemetry exports into a ``samples`` table.
 
@@ -203,7 +227,7 @@ class JtopAdapter:
     """
 
     format_name = "jtop"
-    version = "1.3"
+    version = "1.4"
 
     def detect(self, path: pathlib.Path) -> bool:
         """Checks whether a file looks like a jtop JSON export.
