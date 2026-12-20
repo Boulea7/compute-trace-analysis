@@ -1,6 +1,6 @@
 {
   "dataset": "cabhinaba/compute-trace-analysis-traces",
-  "revision": "93d82507507b9c43352c9d9b7dd42c938f3031dd",
+  "revision": "53fcd332a11cd73834dd47d8bf20cfc8419a13cb",
   "files": {
     "a/ncu_fp16.ncu-rep": {
       "bytes": 70213871,
@@ -73,6 +73,38 @@
     "g/multigpu_gpumetrics.sqlite": {
       "bytes": 46493696,
       "sha256": "5d1e7540b138db88d2ac5628d6c0e861fdc1883a9dccac3bffb4e9943317c02d"
+    },
+    "h/legacy/trace_rank0.json.gz": {
+      "bytes": 42542,
+      "sha256": "72eac3f1ab53953126950a59cf08b9302ee1230eb90ad092a76bbb0d3fb1edc7"
+    },
+    "h/legacy/trace_rank1.json.gz": {
+      "bytes": 42151,
+      "sha256": "cbc1c8ee28bfab401b0498b298456d40ced7933e33e76e488ac0738ddba038ea"
+    },
+    "h/legacy/trace_rank2.json.gz": {
+      "bytes": 42239,
+      "sha256": "0676f46cb65714d64582f6cb28ee166d3219ecbaaa4cb5e296def4df8f142e25"
+    },
+    "h/legacy/trace_rank3.json.gz": {
+      "bytes": 42334,
+      "sha256": "bda9a69b9252197710858756ba12e2d8a88c04bd1000d3152820e799515883de"
+    },
+    "h/nccl2/trace_rank0.json.gz": {
+      "bytes": 48987,
+      "sha256": "d5c1c5a398519e3dc913c83c72420d523b2c855a9e0dbadad6d5dc90475d7142"
+    },
+    "h/nccl2/trace_rank1.json.gz": {
+      "bytes": 46294,
+      "sha256": "6b7d2f9c075678d2fb27cd1f6dc0eec3324587a91ba655b758de9cb9277abfe3"
+    },
+    "h/nccl2/trace_rank2.json.gz": {
+      "bytes": 46549,
+      "sha256": "e6af890774f269a52cbe11a0c2ea19e07ee17778790b4c4a87f44f74ac239727"
+    },
+    "h/nccl2/trace_rank3.json.gz": {
+      "bytes": 46354,
+      "sha256": "9044ce62db374f210b1625a72dedf42492e7afda5c4b1caf2331af6771b5ebb2"
     }
   }
 }

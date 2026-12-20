@@ -404,6 +404,22 @@ def test_result_does_not_depend_on_threads_chunk_or_block_size(
             assert _same(whole, split), (name, threads, chunk, block)
 
 
+def test_cpu_op_collective_records_point_at_their_op_in_every_chunking(
+    tmp_path: pathlib.Path,
+) -> None:
+    path = synth_kineto.write_coalesced_trace(tmp_path / "c.json")
+    whole = _parser.read_kineto(str(path), 1, 1 << 40, 1 << 30)
+    names = whole["names"]
+    assert [names[c] for c in whole["op_name"][whole["op_comm_row"]]] == [
+        "record_param_comms"
+    ] * 3
+    assert whole["op_comm_out"].tolist() == [16000] * 3
+    assert len(whole["comm_row"]) == 0
+    for threads, chunk in ((1, 64), (3, 100), (2, 333)):
+        split = _parser.read_kineto(str(path), threads, chunk, 7)
+        assert _same(whole, split), (threads, chunk)
+
+
 def test_distributed_info_rank_is_read_wherever_it_sits(
     tmp_path: pathlib.Path,
 ) -> None:

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Kineto reads collectives from PyTorch 2.14 and later. On the legacy NCCL process group, a coalesced all-gather or reduce-scatter kernel is launched after its `record_param_comms` op has ended, so it had no sizes and counted 0 bytes; it now takes them from that op. The nccl2 backend, the default from PyTorch 2.15, names its calls `allGatherSingleImpl`, `reduceScatterSingleImpl`, `allToAllSingleImpl` and `all_to_all_v_single`; these now map to their base operations, so all-gather counts its output bytes. Adapter 2.10 refreshes cached results. `tests/real_traces.json` adds a 4-rank capture of these calls on both backends, made with `scripts/e2e/collectives.py` (#85).
+
 - Kineto now groups PyTorch's coalesced all-gather and reduce-scatter, `all_to_allv` and `gather_single` with their base operations. Coalesced all-gather counts output bytes instead of input bytes. Adapter 2.9 refreshes cached results (#83).
 
 - jtop interpolates missing timestamps between samples, treats unavailable sensor readings as zero and counts CPU cores that appear later in the trace. Adapter 1.4 refreshes cached results (#48).
