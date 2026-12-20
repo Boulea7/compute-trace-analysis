@@ -371,3 +371,9 @@ def test_cpu_and_nic_are_kept(tmp_path: pathlib.Path) -> None:
     nodes = reader.parse_goal_text(path)[0]
     assert nodes["cpu"].to_list() == [1, 2, 0]
     assert nodes["nic"].to_list() == [0, 1, 1]
+
+
+@pytest.mark.parametrize(("begin", "end"), [(0, 4), (2, 1)])
+def test_parse_piece_rejects_out_of_range_bounds(begin: int, end: int) -> None:
+    with pytest.raises(ValueError, match="begin <= end"):
+        _scanner.parse_piece(b"abc", begin, end)

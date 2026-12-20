@@ -27,7 +27,7 @@ from cta.analysis import network
 _XPROF_HEAD_RE = re.compile(r'\{\s*"displayTimeUnit"\s*:\s*"ns"')
 
 
-@plugins.register_adapter("kineto", version="2.8")
+@plugins.register_adapter("kineto", version="2.10")
 class KinetoAdapter:
     """Reads PyTorch Profiler (Kineto) Chrome traces, one file per rank.
 
@@ -37,7 +37,7 @@ class KinetoAdapter:
     """
 
     format_name = "kineto"
-    version = "2.8"
+    version = "2.10"
 
     def detect(self, path: pathlib.Path) -> bool:
         """Returns whether a file looks like a Kineto Chrome trace.
@@ -346,17 +346,94 @@ def _network_ops(
     names = np.array(columns["names"], dtype=object)
     position = np.empty(len(order), dtype=np.int64)
     position[order] = np.arange(len(order))
+    rows = position[columns["comm_row"]]
+    launch_ns = columns["gpu_launch_ns"][order]
+    coalesced_rows, records = _coalesced_kernels(
+        columns, kernels, rows, launch_ns, columns["gpu_launch_thread"][order]
+    )
+
+    def take(key: str) -> np.ndarray:
+        return np.concatenate(
+            [columns[f"comm_{key}"], columns[f"op_comm_{key}"][records]]
+        )
+
     collective = pl.DataFrame(
         {
-            "row": position[columns["comm_row"]],
-            "collective": pl.Series(names[columns["comm_op"]], dtype=pl.String),
-            "dtype": pl.Series(names[columns["comm_dtype"]], dtype=pl.String),
-            "group": pl.Series(names[columns["comm_group"]], dtype=pl.String),
-            "in_elems": columns["comm_in"],
-            "out_elems": columns["comm_out"],
-            "group_size": columns["comm_size"],
+            "row": np.concatenate([rows, coalesced_rows]),
+            "collective": pl.Series(names[take("op")], dtype=pl.String),
+            "dtype": pl.Series(names[take("dtype")], dtype=pl.String),
+            "group": pl.Series(names[take("group")], dtype=pl.String),
+            "in_elems": take("in"),
+            "out_elems": take("out"),
+            "group_size": take("size"),
         }
     )
-    return network.ops_from_kernels(
-        kernels, collective, columns["gpu_launch_ns"][order]
+    return network.ops_from_kernels(kernels, collective, launch_ns)
+
+
+def _coalesced_kernels(
+    columns: dict[str, Any],
+    kernels: pl.DataFrame,
+    covered: np.ndarray,
+    launch_ns: np.ndarray,
+    launch_thread: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Pairs coalesced collective records with the NCCL kernel they launched.
+
+    PyTorch's legacy NCCL group launches a coalesced call's kernel inside a
+    later ``nccl:coalesced`` range, after the ``record_param_comms`` op that
+    holds its arguments has ended, so the kernel carries none of them.
+
+    Args:
+        columns: The shard as read by ``native.read_kineto``.
+        kernels: The shard's kernels table, sorted by start time.
+        covered: Kernel rows that already have collective arguments.
+        launch_ns: Launch time per kernel row, -1 where unknown.
+        launch_thread: Launching thread per kernel row, -1 where unknown.
+
+    Returns:
+        Kernel rows and, for each, the index of its ``op_comm_*`` record.
+    """
+    names = columns["names"]
+    records = np.flatnonzero(
+        [names[code].endswith("_coalesced") for code in columns["op_comm_op"]]
     )
+    range_codes = [
+        i for i, name in enumerate(names) if name == "nccl:coalesced"
+    ]
+    ranges = np.flatnonzero(np.isin(columns["op_name"], range_codes))
+    if not len(records) or not len(ranges):
+        return np.empty(0, np.int64), np.empty(0, np.int64)
+    free = np.ones(kernels.height, dtype=bool)
+    free[covered] = False
+    free &= (kernels["category"] == "comm").to_numpy() & (launch_thread >= 0)
+    kernel_rows: list[int] = []
+    record_ids: list[int] = []
+    record_ops = columns["op_comm_row"][records]
+    op_start, op_end = columns["op_start"], columns["op_end"]
+    op_thread = columns["op_thread"]
+    for thread in np.unique(op_thread[ranges]).tolist():
+        spans = ranges[op_thread[ranges] == thread]
+        spans = spans[np.argsort(op_start[spans], kind="stable")]
+        mine = np.flatnonzero(op_thread[record_ops] == thread)
+        mine = mine[np.argsort(op_start[record_ops[mine]], kind="stable")]
+        starts = op_start[record_ops[mine]]
+        candidates = np.flatnonzero(free & (launch_thread == thread))
+        candidates = candidates[
+            np.argsort(launch_ns[candidates], kind="stable")
+        ]
+        previous_end = np.iinfo(np.int64).min
+        for span in spans.tolist():
+            begin, end = op_start[span], op_end[span]
+            latest = np.searchsorted(starts, begin, side="right") - 1
+            first = np.searchsorted(launch_ns[candidates], begin, side="left")
+            if (
+                latest >= 0
+                and starts[latest] >= previous_end
+                and first < len(candidates)
+                and launch_ns[candidates[first]] <= end
+            ):
+                kernel_rows.append(int(candidates[first]))
+                record_ids.append(int(records[mine[latest]]))
+            previous_end = end
+    return np.asarray(kernel_rows, np.int64), np.asarray(record_ids, np.int64)

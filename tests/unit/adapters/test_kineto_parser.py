@@ -404,6 +404,22 @@ def test_result_does_not_depend_on_threads_chunk_or_block_size(
             assert _same(whole, split), (name, threads, chunk, block)
 
 
+def test_cpu_op_collective_records_point_at_their_op_in_every_chunking(
+    tmp_path: pathlib.Path,
+) -> None:
+    path = synth_kineto.write_coalesced_trace(tmp_path / "c.json")
+    whole = _parser.read_kineto(str(path), 1, 1 << 40, 1 << 30)
+    names = whole["names"]
+    assert [names[c] for c in whole["op_name"][whole["op_comm_row"]]] == [
+        "record_param_comms"
+    ] * 3
+    assert whole["op_comm_out"].tolist() == [16000] * 3
+    assert len(whole["comm_row"]) == 0
+    for threads, chunk in ((1, 64), (3, 100), (2, 333)):
+        split = _parser.read_kineto(str(path), threads, chunk, 7)
+        assert _same(whole, split), (threads, chunk)
+
+
 def test_distributed_info_rank_is_read_wherever_it_sits(
     tmp_path: pathlib.Path,
 ) -> None:
@@ -618,3 +634,34 @@ def test_last_kineto_launch_preserves_nanoseconds() -> None:
     )
     assert launches.tolist() == [start, -1]
     assert threads.tolist() == [3, -1]
+
+
+def test_launch_resolvers_reject_mismatched_lengths() -> None:
+    with pytest.raises(ValueError, match="same length"):
+        _json_events.resolve_kineto_launches(
+            np.array([1, 2]), np.array([10]), np.array([0]), np.array([2])
+        )
+    with pytest.raises(ValueError, match="same length"):
+        _json_events.resolve_kineto_launches(
+            np.array([1, 2]), np.array([10, 20]), np.array([0]), np.array([2])
+        )
+    with pytest.raises(ValueError, match="same length"):
+        _json_events.resolve_launches_first(
+            np.array([1, 2]), np.array([10]), np.array([2])
+        )
+
+
+def test_launch_resolvers_accept_read_only_arrays() -> None:
+    corr = np.array([1, 2], dtype=np.int64)
+    start = np.array([10, 20], dtype=np.int64)
+    thread = np.array([3, 4], dtype=np.int64)
+    query = np.array([2, 5], dtype=np.int64)
+    for array in (corr, start, thread, query):
+        array.setflags(write=False)
+    launches, threads = _json_events.resolve_kineto_launches(
+        corr, start, thread, query
+    )
+    assert launches.tolist() == [20, -1]
+    assert threads.tolist() == [4, -1]
+    first = _json_events.resolve_launches_first(corr, start, query)
+    assert first.tolist() == [20, -1]

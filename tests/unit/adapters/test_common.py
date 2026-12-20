@@ -37,6 +37,34 @@ def test_strings_from_ends_arrow_roundtrip_and_validation() -> None:
         )
 
 
+@pytest.mark.parametrize("offsets", [[5, 2], [-1, 2], [0, 100]])
+def test_large_string_array_rejects_offsets_outside_data(
+    offsets: list[int],
+) -> None:
+    with pytest.raises(ValueError, match="offsets"):
+        _arrow.LargeStringArray(
+            np.array(offsets, dtype=np.int64),
+            np.frombuffer(b"hello", dtype=np.uint8),
+        )
+
+
+def test_large_string_from_ends_rejects_uint64_above_int64_max() -> None:
+    with pytest.raises(ValueError, match="offsets"):
+        _arrow.large_string_from_ends(
+            np.array([2**63], dtype=np.uint64),
+            np.frombuffer(b"hello", dtype=np.uint8),
+        )
+
+
+def test_large_string_from_ends_accepts_read_only_buffers() -> None:
+    ends = np.array([2, 5], dtype=np.uint64)
+    ends.flags.writeable = False
+    array = _arrow.large_string_from_ends(
+        ends, np.frombuffer(b"hello", dtype=np.uint8)
+    )
+    assert pl.Series(pl.from_arrow(array)).to_list() == ["he", "llo"]
+
+
 @pytest.mark.parametrize(
     ("name", "expected"),
     [

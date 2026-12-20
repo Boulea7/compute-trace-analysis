@@ -441,3 +441,67 @@ def write_large_trace(
     parts.append("}")
     pb.write_bytes_maybe_gz(path, "".join(parts).encode("utf-8"))
     return events
+
+
+def write_coalesced_trace(
+    path: pathlib.Path, *, calls: int = 3
+) -> pathlib.Path:
+    """Writes coalesced all-gathers as PyTorch's legacy NCCL group traces them.
+
+    Each call's sizes are on a ``record_param_comms`` CPU op that ends before
+    the ``nccl:coalesced`` range launching its kernel. One more range at the
+    end launches a kernel with no record of its own.
+    """
+    events: list[dict[str, Any]] = []
+    ts = 1000.0
+    for call in range(calls + 1):
+        events.append(_x_event("cpu_op", "aten::full", ts, 5.0, 1, 1))
+        if call < calls:
+            events.append(
+                _x_event(
+                    "cpu_op",
+                    "record_param_comms",
+                    ts + 10.0,
+                    20.0,
+                    1,
+                    1,
+                    {
+                        "Collective name": "allgather_into_tensor_coalesced",
+                        "In msg nelems": 4000,
+                        "Out msg nelems": 16000,
+                        "Group size": 4,
+                        "dtype": "Float",
+                        "Process Group Name": "0",
+                    },
+                )
+            )
+        events.append(
+            _x_event("user_annotation", "nccl:coalesced", ts + 40.0, 30.0, 1, 1)
+        )
+        events.append(
+            _x_event(
+                "cuda_driver",
+                "cuLaunchKernelEx",
+                ts + 50.0,
+                5.0,
+                1,
+                1,
+                {"correlation": call + 1},
+            )
+        )
+        events.append(
+            _x_event(
+                "kernel",
+                "ncclDevKernel_AllGather_RING_LL(ncclDevKernelArgs)",
+                ts + 100.0,
+                20.0,
+                0,
+                7,
+                {"correlation": call + 1, "stream": 7, "device": 0},
+            )
+        )
+        ts += 200.0
+    payload = json.dumps({"schemaVersion": 1, "traceEvents": events}).encode(
+        "utf-8"
+    )
+    return pb.write_bytes_maybe_gz(path, payload)

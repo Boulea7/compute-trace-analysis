@@ -61,6 +61,7 @@ def _merge_chunks(chunks: list[dict[str, Any]]) -> dict[str, Any]:
     c_in_p: list[np.ndarray] = []
     c_out_p: list[np.ndarray] = []
     c_size_p: list[np.ndarray] = []
+    c_kind_p: list[np.ndarray] = []
 
     o_start_p: list[np.ndarray] = []
     o_end_p: list[np.ndarray] = []
@@ -86,6 +87,7 @@ def _merge_chunks(chunks: list[dict[str, Any]]) -> dict[str, Any]:
     l_start_p: list[np.ndarray] = []
     l_thread_p: list[np.ndarray] = []
     row_base = 0
+    op_base = 0
 
     for ch in chunks:
         local_names: list[str] = ch["names"]
@@ -108,7 +110,9 @@ def _merge_chunks(chunks: list[dict[str, Any]]) -> dict[str, Any]:
             t_remap[i] = tid
 
         if len(ch["c_row"]):
-            c_row_p.append(ch["c_row"] + row_base)
+            kind = ch["c_kind"]
+            c_kind_p.append(kind)
+            c_row_p.append(ch["c_row"] + np.where(kind == 0, row_base, op_base))
             c_op_p.append(n_remap[ch["c_op"]])
             c_dtype_p.append(n_remap[ch["c_dtype"]])
             c_group_p.append(n_remap[ch["c_group"]])
@@ -133,6 +137,7 @@ def _merge_chunks(chunks: list[dict[str, Any]]) -> dict[str, Any]:
             o_end_p.append(ch["o_end"])
             o_name_p.append(n_remap[ch["o_name"]])
             o_thread_p.append(t_remap[ch["o_thread"]])
+            op_base += len(ch["o_name"])
 
         if len(ch["s_id"]):
             s_id_p.append(ch["s_id"])
@@ -170,6 +175,16 @@ def _merge_chunks(chunks: list[dict[str, Any]]) -> dict[str, Any]:
             l_thread_p.append(t_remap[ch["l_thread"]])
 
     gpu_corr = _cat(g_corr_p, np.int64)
+    on_op = _cat(c_kind_p, np.int8) == 1
+    comm = {
+        "row": _cat(c_row_p, np.int64),
+        "op": _cat(c_op_p, np.int32),
+        "dtype": _cat(c_dtype_p, np.int32),
+        "group": _cat(c_group_p, np.int32),
+        "in": _cat(c_in_p, np.int64),
+        "out": _cat(c_out_p, np.int64),
+        "size": _cat(c_size_p, np.int64),
+    }
     gpu_launch_ns, gpu_launch_thread = _json_events.resolve_kineto_launches(
         _cat(l_corr_p, np.int64),
         _cat(l_start_p, np.int64),
@@ -188,13 +203,8 @@ def _merge_chunks(chunks: list[dict[str, Any]]) -> dict[str, Any]:
         "gpu_device": _cat(g_device_p, np.int64),
         "gpu_launch_ns": gpu_launch_ns,
         "gpu_launch_thread": gpu_launch_thread,
-        "comm_row": _cat(c_row_p, np.int64),
-        "comm_op": _cat(c_op_p, np.int32),
-        "comm_dtype": _cat(c_dtype_p, np.int32),
-        "comm_group": _cat(c_group_p, np.int32),
-        "comm_in": _cat(c_in_p, np.int64),
-        "comm_out": _cat(c_out_p, np.int64),
-        "comm_size": _cat(c_size_p, np.int64),
+        **{f"comm_{k}": v[~on_op] for k, v in comm.items()},
+        **{f"op_comm_{k}": v[on_op] for k, v in comm.items()},
         "op_start": _cat(o_start_p, np.int64),
         "op_end": _cat(o_end_p, np.int64),
         "op_name": _cat(o_name_p, np.int32),

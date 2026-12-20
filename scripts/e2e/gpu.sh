@@ -5,6 +5,10 @@
 W=$(mkdir -p "${1:?usage: gpu.sh <workdir> [group...]}" && cd "$1" && pwd) || exit 1
 shift
 E=$(cd "$(dirname "$0")" && pwd)
+if ! { command -v nvidia-smi >/dev/null && nvidia-smi -L 2>/dev/null | grep -q '^GPU'; }; then
+  echo "SKIP gpu.sh: no NVIDIA GPU visible (scripts/e2e/run.sh falls back to cpu.sh)"
+  exit 0
+fi
 source "$E/lib.sh"
 export OMP_NUM_THREADS=${OMP_NUM_THREADS:-3}
 JAX_PYTHON=${E2E_JAX_PYTHON:-python}

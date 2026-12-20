@@ -108,13 +108,13 @@ def resolve_out_dir(
 
 
 def _copy_raw_tree(
-    raw_dir: pathlib.Path, dst_raw_dir: pathlib.Path
+    raw_dir: pathlib.Path | None, dst_raw_dir: pathlib.Path
 ) -> tuple[pathlib.Path, ...]:
     """Copies captured raw files from ``raw_dir`` into ``dst_raw_dir``.
 
     Files already in ``dst_raw_dir`` stay, unless a new file has their name.
     """
-    if not raw_dir.exists():
+    if raw_dir is None or not raw_dir.exists():
         return ()
     raw_files = sorted(path for path in raw_dir.rglob("*") if path.is_file())
     if not raw_files:
@@ -201,6 +201,7 @@ def write_canonical_bundle(
     raw_dir: pathlib.Path,
     keep_raw: bool,
     world_size: int = 1,
+    sidecar_raw_dir: pathlib.Path | None = None,
 ) -> tuple[dict[str, pathlib.Path], tuple[pathlib.Path, ...], dict[str, Any]]:
     """Writes ``tables/*.parquet``, ``cta_profile.json`` and ``bundle.yaml``.
 
@@ -218,6 +219,8 @@ def write_canonical_bundle(
         raw_dir: Staging directory holding raw profiler files.
         keep_raw: If True, copy raw files into ``<out_dir>/raw/``.
         world_size: Number of ranks covered by the capture.
+        sidecar_raw_dir: Staging directory holding raw sidecar files, kept
+            under ``<out_dir>/raw/sidecar/``.
 
     Returns:
         ``(table_paths, raw_paths, bundle_metadata)``.
@@ -268,7 +271,12 @@ def write_canonical_bundle(
     for stale in old_raw:
         stale.unlink(missing_ok=True)
     _remove_empty_dirs(out_dir / "raw")
-    raw_paths = _copy_raw_tree(raw_dir, out_dir / "raw") if keep_raw else ()
+    raw_paths = (
+        _copy_raw_tree(raw_dir, out_dir / "raw")
+        + _copy_raw_tree(sidecar_raw_dir, out_dir / "raw" / "sidecar")
+        if keep_raw
+        else ()
+    )
 
     manifest_payload = {
         "cta_profile_version": cta_reader.SCHEMA_VERSION,
@@ -318,6 +326,7 @@ def cleanup_failed_run(
     existed_before: bool,
     raw_dir: pathlib.Path,
     keep_raw: bool,
+    sidecar_raw_dir: pathlib.Path | None = None,
 ) -> tuple[pathlib.Path, ...]:
     """Cleans up output artifacts after a failed or interrupted capture.
 
@@ -331,6 +340,7 @@ def cleanup_failed_run(
         existed_before: Whether ``out_dir`` already existed prior to capture.
         raw_dir: Staging directory holding raw profiler files.
         keep_raw: Whether raw files should be preserved on failure.
+        sidecar_raw_dir: Staging directory holding raw sidecar files.
 
     Returns:
         Paths of any preserved raw files (empty unless ``keep_raw`` is True).
@@ -341,7 +351,9 @@ def cleanup_failed_run(
         if existed_before and dst.exists():
             stamp = datetime_module.datetime.now().strftime("%Y%m%d_%H%M%S_%f")
             dst = dst / f"failed_{stamp}"
-        preserved = _copy_raw_tree(raw_dir, dst)
+        preserved = _copy_raw_tree(raw_dir, dst) + _copy_raw_tree(
+            sidecar_raw_dir, dst / "sidecar"
+        )
 
     if existed_before or not out_dir.exists():
         return preserved
