@@ -227,6 +227,17 @@ def test_full_hash_digest_ignores_mtime(tmp_path: pathlib.Path) -> None:
     assert cache.compute_artifact_digest(artifact, "1.0") == before
 
 
+def test_digest_covers_extra_paths(tmp_path: pathlib.Path) -> None:
+    trace = tmp_path / "trace.bin"
+    trace.write_bytes(b"trace")
+    table = tmp_path / "table.parquet"
+    table.write_bytes(b"one")
+    artifact = models.TraceArtifact(format="fake", paths=(trace,))
+    before = cache.compute_artifact_digest(artifact, "1.0", [table])
+    table.write_bytes(b"two")
+    assert cache.compute_artifact_digest(artifact, "1.0", [table]) != before
+
+
 def test_losing_a_race_returns_the_winners_tables_from_ram(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -9,7 +9,7 @@ Parquet files from disk.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 import contextlib
 import contextvars
 import hashlib
@@ -126,6 +126,7 @@ def active_session() -> TableSession | None:
 def compute_artifact_digest(
     artifact: models.TraceArtifact,
     adapter_version: str,
+    extra_paths: Iterable[pathlib.Path] = (),
 ) -> str:
     """Computes the cache key of an artifact from its files and adapter.
 
@@ -135,6 +136,8 @@ def compute_artifact_digest(
     Args:
         artifact: The trace files to key.
         adapter_version: Version of the adapter that reads them.
+        extra_paths: Other files the artifact's tables are read from, such
+            as the tables a CTA bundle manifest lists.
 
     Returns:
         A 32-character hex digest.
@@ -143,7 +146,7 @@ def compute_artifact_digest(
     hasher.update(
         f"{artifact.format}:{adapter_version}:{artifact.world_size}".encode()
     )
-    for path in sorted(artifact.paths):
+    for path in [*sorted(artifact.paths), *sorted(extra_paths)]:
         _hash_file(hasher, path)
     return hasher.hexdigest()
 
@@ -198,7 +201,7 @@ class CacheStore:
         never sees an entry whose tables are incomplete.
         """
         digest = artifact.digest or compute_artifact_digest(
-            artifact, adapter.version
+            artifact, adapter.version, _referenced_paths(adapter, artifact)
         )
         with self._lock_for(digest):
             target_dir = self.entry_dir(digest)
@@ -242,6 +245,15 @@ class CacheStore:
         if self.root.exists():
             shutil.rmtree(self.root)
         return entry_count
+
+
+def _referenced_paths(
+    adapter: plugins.TraceAdapter, artifact: models.TraceArtifact
+) -> list[pathlib.Path]:
+    referenced = getattr(adapter, "referenced_paths", None)
+    if referenced is None:
+        return []
+    return list(referenced(artifact))
 
 
 def _read_entry(target_dir: pathlib.Path) -> dict[str, pathlib.Path] | None:

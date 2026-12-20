@@ -104,6 +104,33 @@ class CtaBundleAdapter:
         head = common.peek_text(path, 4096)
         return '"cta_profile_version"' in head and '"tables"' in head
 
+    def referenced_paths(
+        self, artifact: models.TraceArtifact
+    ) -> list[pathlib.Path]:
+        """Returns the Parquet tables the artifact's manifests list.
+
+        The ingest cache hashes these with the manifests, so editing a table
+        invalidates the cached copy.
+
+        Args:
+            artifact: The CTA bundle manifest artifact.
+
+        Returns:
+            The resolved table paths, in manifest order.
+
+        Raises:
+            FileNotFoundError: A referenced Parquet table does not exist.
+            ValueError: A manifest file is malformed.
+        """
+        paths: list[pathlib.Path] = []
+        for manifest_path in sorted(artifact.paths):
+            manifest = _load_manifest(manifest_path)
+            for table_name, entry in manifest["tables"].items():
+                paths.append(
+                    _resolve_table_path(manifest_path, table_name, entry)
+                )
+        return paths
+
     def ingest(
         self, artifact: models.TraceArtifact, out_dir: pathlib.Path
     ) -> dict[str, pathlib.Path]:

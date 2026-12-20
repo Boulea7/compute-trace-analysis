@@ -338,3 +338,43 @@ def test_trtexec_bundle_compares_like_its_raw_export(
     for table in ("summary", "by_family", "by_kernel"):
         raw_rows = from_raw.to_polars("kernels", table=table).rows()
         assert raw_rows == from_bundle.to_polars("kernels", table=table).rows()
+
+
+def test_editing_a_bare_path_table_invalidates_the_cache(
+    tmp_path: pathlib.Path,
+) -> None:
+    bundle_dir = tmp_path / "bundle"
+    (bundle_dir / "tables").mkdir(parents=True)
+    table_path = bundle_dir / "tables" / "steps.parquet"
+    pl.DataFrame({"x": [1]}).write_parquet(table_path)
+    manifest = bundle_dir / cta_reader.MANIFEST_NAME
+    manifest.write_text(
+        json.dumps(
+            {
+                "cta_profile_version": 1,
+                "tables": {"steps": "tables/steps.parquet"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    artifact = cta.TraceArtifact(format="cta", paths=(manifest,))
+    adapter = cta_reader.CtaBundleAdapter()
+    store = cache.CacheStore(tmp_path / ".cache")
+
+    first = store.get_or_ingest(artifact, adapter)
+    assert pl.read_parquet(first["steps"])["x"].to_list() == [1]
+
+    pl.DataFrame({"x": [2]}).write_parquet(table_path)
+    second = store.get_or_ingest(artifact, adapter)
+    assert pl.read_parquet(second["steps"])["x"].to_list() == [2]
+
+
+def test_referenced_paths_lists_every_manifest_table(
+    tmp_path: pathlib.Path,
+) -> None:
+    bundle_a = _write_nsys_cta_bundle(tmp_path, "bundle_a")
+    manifest = bundle_a / cta_reader.MANIFEST_NAME
+    artifact = cta.TraceArtifact(format="cta", paths=(manifest,))
+    paths = cta_reader.CtaBundleAdapter().referenced_paths(artifact)
+    assert paths
+    assert all(path.parent == (bundle_a / "tables").resolve() for path in paths)
