@@ -1653,6 +1653,32 @@ cdef int _parse_kineto_args(_Parser* p, _KinetoArgs* ka) noexcept nogil:
         return -1
 
 
+cdef int _push_coll(
+    _StrPool* pool, _KinetoArgs* ka, int64_t row, int8_t kind,
+    _I64Vec* c_row, _I8Vec* c_kind, _I32Vec* c_op, _I32Vec* c_dtype,
+    _I32Vec* c_group, _I64Vec* c_in, _I64Vec* c_out, _I64Vec* c_size
+) noexcept nogil:
+    """Appends one collective record of a GPU row (kind 0) or a CPU op (kind 1)."""
+    cdef int32_t cop = _sp_intern(pool, ka.coll.data, ka.coll.length)
+    cdef int32_t cdt = _sp_intern(pool, ka.coll_dtype.data, ka.coll_dtype.length)
+    cdef int32_t cgp = _sp_intern(pool, ka.coll_group.data, ka.coll_group.length)
+    if (
+        cop < 0
+        or cdt < 0
+        or cgp < 0
+        or _i64_push(c_row, row) != 0
+        or _i8_push(c_kind, kind) != 0
+        or _i32_push(c_op, cop) != 0
+        or _i32_push(c_dtype, cdt) != 0
+        or _i32_push(c_group, cgp) != 0
+        or _i64_push(c_in, ka.coll_in) != 0
+        or _i64_push(c_out, ka.coll_out) != 0
+        or _i64_push(c_size, ka.coll_size) != 0
+    ):
+        return -1
+    return 0
+
+
 def parse_kineto_chunk(bytes chunk_bytes):
     """Parses one Kineto JSON event-array chunk strictly in ``nogil`` C."""
     cdef const uint8_t[::1] view = chunk_bytes
@@ -1664,7 +1690,7 @@ def parse_kineto_chunk(bytes chunk_bytes):
 
     cdef _I32Vec g_name, c_op, c_dtype, c_group, o_name, o_thread
     cdef _I32Vec rc_name, rc_thread
-    cdef _I8Vec g_cat
+    cdef _I8Vec g_cat, c_kind
     cdef _I64Vec g_start, g_end, g_bytes, g_stream, g_device, g_corr
     cdef _I64Vec c_row, c_in, c_out, c_size
     cdef _I64Vec o_start, o_end
@@ -1681,7 +1707,7 @@ def parse_kineto_chunk(bytes chunk_bytes):
     cdef int64_t start_ns, dur_ns, end_ns, step_val
     cdef int8_t cat_code, gcat
     cdef bint is_x
-    cdef int32_t ncode, th_code, cop, cdt, cgp
+    cdef int32_t ncode, th_code
     cdef uint8_t c
     cdef int err = _OK
     cdef int32_t ti
@@ -1705,6 +1731,7 @@ def parse_kineto_chunk(bytes chunk_bytes):
     rc_name.data = NULL; rc_name.length = 0; rc_name.cap = 0
     rc_thread.data = NULL; rc_thread.length = 0; rc_thread.cap = 0
     g_cat.data = NULL; g_cat.length = 0; g_cat.cap = 0
+    c_kind.data = NULL; c_kind.length = 0; c_kind.cap = 0
     g_start.data = NULL; g_start.length = 0; g_start.cap = 0
     g_end.data = NULL; g_end.length = 0; g_end.cap = 0
     g_bytes.data = NULL; g_bytes.length = 0; g_bytes.cap = 0
@@ -1907,6 +1934,13 @@ def parse_kineto_chunk(bytes chunk_bytes):
                                             ):
                                                 p.err = _ERR_OOM
                                                 break
+                                            if ka.has_coll and _push_coll(
+                                                &names_pool, &ka, <int64_t>(o_name.length - 1), 1,
+                                                &c_row, &c_kind, &c_op, &c_dtype, &c_group,
+                                                &c_in, &c_out, &c_size,
+                                            ) != 0:
+                                                p.err = _ERR_OOM
+                                                break
                                         elif cat_code == 2:  # runtime
                                             ncode = _sp_intern(&names_pool, name_buf.data, name_buf.length)
                                             tkey.pid = pid_tag
@@ -1966,24 +2000,13 @@ def parse_kineto_chunk(bytes chunk_bytes):
                                             ):
                                                 p.err = _ERR_OOM
                                                 break
-                                            if ka.has_coll:
-                                                cop = _sp_intern(&names_pool, ka.coll.data, ka.coll.length)
-                                                cdt = _sp_intern(&names_pool, ka.coll_dtype.data, ka.coll_dtype.length)
-                                                cgp = _sp_intern(&names_pool, ka.coll_group.data, ka.coll_group.length)
-                                                if (
-                                                    cop < 0
-                                                    or cdt < 0
-                                                    or cgp < 0
-                                                    or _i64_push(&c_row, <int64_t>(g_name.length - 1)) != 0
-                                                    or _i32_push(&c_op, cop) != 0
-                                                    or _i32_push(&c_dtype, cdt) != 0
-                                                    or _i32_push(&c_group, cgp) != 0
-                                                    or _i64_push(&c_in, ka.coll_in) != 0
-                                                    or _i64_push(&c_out, ka.coll_out) != 0
-                                                    or _i64_push(&c_size, ka.coll_size) != 0
-                                                ):
-                                                    p.err = _ERR_OOM
-                                                    break
+                                            if ka.has_coll and _push_coll(
+                                                &names_pool, &ka, <int64_t>(g_name.length - 1), 0,
+                                                &c_row, &c_kind, &c_op, &c_dtype, &c_group,
+                                                &c_in, &c_out, &c_size,
+                                            ) != 0:
+                                                p.err = _ERR_OOM
+                                                break
 
                             _skip_ws(&p)
                             if p.pos >= p.size:
@@ -2037,6 +2060,7 @@ def parse_kineto_chunk(bytes chunk_bytes):
             "g_device": _i64_to_np(&g_device),
             "g_corr": _i64_to_np(&g_corr),
             "c_row": _i64_to_np(&c_row),
+            "c_kind": _i8_to_np(&c_kind),
             "c_op": _i32_to_np(&c_op),
             "c_dtype": _i32_to_np(&c_dtype),
             "c_group": _i32_to_np(&c_group),
@@ -2076,7 +2100,7 @@ def parse_kineto_chunk(bytes chunk_bytes):
         _i32_free(&g_name); _i8_free(&g_cat)
         _i64_free(&g_start); _i64_free(&g_end); _i64_free(&g_bytes)
         _i64_free(&g_stream); _i64_free(&g_device); _i64_free(&g_corr)
-        _i64_free(&c_row); _i32_free(&c_op); _i32_free(&c_dtype); _i32_free(&c_group)
+        _i64_free(&c_row); _i8_free(&c_kind); _i32_free(&c_op); _i32_free(&c_dtype); _i32_free(&c_group)
         _i64_free(&c_in); _i64_free(&c_out); _i64_free(&c_size)
         _i64_free(&o_start); _i64_free(&o_end); _i32_free(&o_name); _i32_free(&o_thread)
         _i64_free(&s_id); _i64_free(&s_start); _i64_free(&s_end)

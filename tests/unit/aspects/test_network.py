@@ -15,10 +15,10 @@ from cta import table_schemas
 from cta.adapters.kineto import reader
 from cta.adapters.nsys import network_ops
 from cta.analysis import network
+from tests._fixtures import kineto as synth_kineto
 
-REAL_DDP_KINETO_DIR = (
-    pathlib.Path(__file__).resolve().parents[2] / "data_real" / "e" / "kineto"
-)
+REAL_DIR = pathlib.Path(__file__).resolve().parents[2] / "data_real"
+REAL_DDP_KINETO_DIR = REAL_DIR / "e" / "kineto"
 
 
 def _kernels(names: list[str]) -> pl.DataFrame:
@@ -115,6 +115,49 @@ def test_pytorch_collective_aliases_use_base_ops_and_message_sizes() -> None:
         "gather",
     ]
     assert ops["bytes"].to_list() == [16000, 16000, 4000, 4000]
+
+
+def test_nccl2_collective_names_use_base_ops_and_message_sizes() -> None:
+    collective = pl.DataFrame(
+        {
+            "row": [0, 1, 2, 3],
+            "collective": [
+                "allGatherSingleImpl",
+                "reduceScatterSingleImpl",
+                "allToAllSingleImpl",
+                "all_to_all_v_single",
+            ],
+            "dtype": ["Float"] * 4,
+            "group": ["0"] * 4,
+            "in_elems": [1000, 4000, 1000, 1000],
+            "out_elems": [4000, 1000, 1000, 1000],
+            "group_size": [4] * 4,
+        }
+    )
+    ops = network.ops_from_kernels(
+        _kernels(["ncclDevKernel_Generic_1(x)"] * 4), collective
+    )
+    assert ops["op"].to_list() == [
+        "allgather",
+        "reducescatter",
+        "alltoall",
+        "alltoall",
+    ]
+    assert ops["bytes"].to_list() == [16000, 16000, 4000, 4000]
+
+
+def test_coalesced_kernel_takes_the_sizes_of_its_cpu_record(
+    tmp_path: pathlib.Path,
+) -> None:
+    trace = synth_kineto.write_coalesced_trace(tmp_path / "t.json")
+    artifact = models.TraceArtifact(
+        format="kineto", paths=(trace,), world_size=1
+    )
+    paths = reader.KinetoAdapter().ingest(artifact, tmp_path / "o")
+    ops = pl.read_parquet(paths["network_ops"]).sort("start_ns")
+    assert ops["op"].to_list() == ["allgather"] * 4
+    assert ops["bytes"].to_list() == [64000, 64000, 64000, 0]
+    assert ops["group_size"].to_list() == [4, 4, 4, 0]
 
 
 def test_busbw_factors_and_buckets() -> None:
@@ -368,3 +411,60 @@ def test_real_ddp_traces_have_sized_collectives(tmp_path: pathlib.Path) -> None:
     assert allreduce.filter(pl.col("bytes") == 524800 * 4).height == 14
     assert set(allreduce["algo"]) == {"RING"}
     assert set(allreduce["group_size"]) == {2}
+
+
+def _real_collectives(
+    folder: pathlib.Path, tmp_path: pathlib.Path
+) -> pl.DataFrame:
+    artifact = models.TraceArtifact(
+        format="kineto",
+        paths=tuple(sorted(folder.glob("trace_rank*.json.gz"))),
+        world_size=4,
+    )
+    paths = reader.KinetoAdapter().ingest(artifact, tmp_path)
+    kernels = pl.read_parquet(paths["kernels"])
+    nccl = pl.read_parquet(paths["network_ops"]).filter(pl.col("api") == "nccl")
+    assert nccl.height == kernels.filter(pl.col("category") == "comm").height
+    assert set(nccl["group_size"]) == {4}
+    assert set(nccl["dtype"]) == {"Float"}
+    return (
+        nccl.group_by("rank", "op", "bytes").len().sort("rank", "op", "bytes")
+    )
+
+
+def _expected_collectives(
+    all_gather: list[int], reduce_scatter: list[int]
+) -> list[tuple[int, str, int, int]]:
+    rows = []
+    for rank in range(4):
+        sizes = {
+            "allgather": all_gather,
+            "alltoall": sorted([16384, 400 * (4 * rank + 10)]),
+            "gather": [8192],
+            "reducescatter": reduce_scatter,
+        }
+        rows += [
+            (rank, op, size, 3)
+            for op, values in sizes.items()
+            for size in values
+        ]
+    return rows
+
+
+@pytest.mark.parametrize(
+    ("backend", "all_gather", "reduce_scatter"),
+    [("legacy", [64000], [32000]), ("nccl2", [16000, 48000], [8000, 24000])],
+)
+def test_real_coalesced_and_single_collectives(
+    backend: str,
+    all_gather: list[int],
+    reduce_scatter: list[int],
+    tmp_path: pathlib.Path,
+) -> None:
+    folder = REAL_DIR / "h" / backend
+    if not (folder / "trace_rank3.json.gz").exists():
+        pytest.skip(
+            "real captures not fetched (python scripts/fetch_real_traces.py h)"
+        )
+    got = _real_collectives(folder, tmp_path)
+    assert got.rows() == _expected_collectives(all_gather, reduce_scatter)
