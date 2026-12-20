@@ -16,6 +16,7 @@ import hashlib
 import os
 import pathlib
 import shutil
+import tempfile
 import threading
 from typing import Any
 
@@ -59,6 +60,15 @@ class TableSession:
         df = pl.read_parquet(key)
         with self._lock:
             return self._tables.setdefault(key, df)
+
+    def rekey(self, old: pathlib.Path, new: pathlib.Path) -> None:
+        """Moves a cached table from ``old`` to ``new`` after a rename."""
+        old_key = old.resolve()
+        new_key = new.resolve()
+        with self._lock:
+            df = self._tables.pop(old_key, None)
+            if df is not None:
+                self._tables[new_key] = df
 
     def get_or_compute_slice(
         self, key: tuple[Any, ...], fn: Callable[[], Any]
@@ -162,55 +172,39 @@ class CacheStore:
     def get_or_ingest(
         self, artifact: models.TraceArtifact, adapter: plugins.TraceAdapter
     ) -> dict[str, pathlib.Path]:
-        """Returns the artifact's cached tables, ingesting them on a miss."""
+        """Returns the artifact's cached tables, ingesting them on a miss.
+
+        The adapter writes into a private staging directory next to the
+        entry. Its tables are then moved into the entry one by one and
+        ``_meta.json`` is written last, so another process sharing the cache
+        never sees an entry whose tables are incomplete.
+        """
         digest = artifact.digest or compute_artifact_digest(
             artifact, adapter.version
         )
         with self._lock_for(digest):
             target_dir = self.entry_dir(digest)
-            meta_path = target_dir / "_meta.json"
-            if meta_path.exists():
-                try:
-                    meta = orjson.loads(meta_path.read_bytes())
-                    cached_paths = {
-                        name: target_dir / file_name
-                        for name, file_name in meta["tables"].items()
-                    }
-                except (ValueError, KeyError, AttributeError, OSError):
-                    cached_paths = {}
-                if cached_paths and all(
-                    path.exists() for path in cached_paths.values()
-                ):
-                    return cached_paths
+            cached_paths = _read_entry(target_dir)
+            if cached_paths is not None:
+                return cached_paths
 
-            target_dir.mkdir(parents=True, exist_ok=True)
-            ingested_paths = adapter.ingest(artifact, target_dir)
-            file_names: dict[str, str] = {}
-            table_paths: dict[str, pathlib.Path] = {}
-            for name, ingested_path in ingested_paths.items():
-                parquet_path = target_dir / f"{name}.parquet"
-                if ingested_path.resolve() != parquet_path.resolve():
-                    shutil.move(str(ingested_path), str(parquet_path))
-                file_names[name] = parquet_path.name
-                table_paths[name] = parquet_path
-
-            tmp_meta_path = meta_path.with_name(
-                f"_meta.json.tmp.{os.getpid()}.{threading.get_ident()}"
-            )
-            tmp_meta_path.write_bytes(
-                orjson.dumps(
-                    {
-                        "format": artifact.format,
-                        "version": adapter.version,
-                        "world_size": artifact.world_size,
-                        "sources": [str(path) for path in artifact.paths],
-                        "tables": file_names,
-                    },
-                    option=orjson.OPT_INDENT_2,
+            target_dir.parent.mkdir(parents=True, exist_ok=True)
+            stage_dir = pathlib.Path(
+                tempfile.mkdtemp(
+                    prefix=f".{digest}.tmp.", dir=target_dir.parent
                 )
             )
-            tmp_meta_path.replace(meta_path)
-            return table_paths
+            try:
+                ingested_paths = adapter.ingest(artifact, stage_dir)
+                cached_paths = _read_entry(target_dir)
+                if cached_paths is not None:
+                    _rekey_session(ingested_paths, cached_paths)
+                    return cached_paths
+                return _publish(
+                    artifact, adapter, ingested_paths, stage_dir, target_dir
+                )
+            finally:
+                shutil.rmtree(stage_dir, ignore_errors=True)
 
     def status(self) -> dict[str, int]:
         """Returns entry count and total byte size of the cache."""
@@ -230,3 +224,67 @@ class CacheStore:
         if self.root.exists():
             shutil.rmtree(self.root)
         return entry_count
+
+
+def _read_entry(target_dir: pathlib.Path) -> dict[str, pathlib.Path] | None:
+    meta_path = target_dir / "_meta.json"
+    try:
+        meta = orjson.loads(meta_path.read_bytes())
+        cached_paths = {
+            name: target_dir / file_name
+            for name, file_name in meta["tables"].items()
+        }
+    except (ValueError, KeyError, AttributeError, TypeError, OSError):
+        return None
+    if cached_paths and all(path.exists() for path in cached_paths.values()):
+        return cached_paths
+    return None
+
+
+def _publish(
+    artifact: models.TraceArtifact,
+    adapter: plugins.TraceAdapter,
+    ingested_paths: dict[str, pathlib.Path],
+    stage_dir: pathlib.Path,
+    target_dir: pathlib.Path,
+) -> dict[str, pathlib.Path]:
+    target_dir.mkdir(exist_ok=True)
+    file_names: dict[str, str] = {}
+    table_paths: dict[str, pathlib.Path] = {}
+    for name, ingested_path in ingested_paths.items():
+        parquet_path = target_dir / f"{name}.parquet"
+        if not ingested_path.resolve().is_relative_to(stage_dir.resolve()):
+            staged_path = stage_dir / f".{name}.parquet"
+            shutil.copy2(ingested_path, staged_path)
+            ingested_path = staged_path
+        os.replace(ingested_path, parquet_path)
+        _rekey_session({name: ingested_path}, {name: parquet_path})
+        file_names[name] = parquet_path.name
+        table_paths[name] = parquet_path
+
+    staged_meta_path = stage_dir / ".meta.json"
+    staged_meta_path.write_bytes(
+        orjson.dumps(
+            {
+                "format": artifact.format,
+                "version": adapter.version,
+                "world_size": artifact.world_size,
+                "sources": [str(path) for path in artifact.paths],
+                "tables": file_names,
+            },
+            option=orjson.OPT_INDENT_2,
+        )
+    )
+    os.replace(staged_meta_path, target_dir / "_meta.json")
+    return table_paths
+
+
+def _rekey_session(
+    old_paths: dict[str, pathlib.Path], new_paths: dict[str, pathlib.Path]
+) -> None:
+    session = _ACTIVE_SESSION.get()
+    if session is None:
+        return
+    for name, old_path in old_paths.items():
+        if name in new_paths:
+            session.rekey(old_path, new_paths[name])
