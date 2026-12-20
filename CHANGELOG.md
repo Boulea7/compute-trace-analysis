@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The Arrow string exporter now checks its offsets before handing them to Polars. Before, offsets that went backwards, started below zero or ran past the end of the bytes were passed through as they were, and Polars read outside the buffer and crashed. A `uint64` end above `INT64_MAX` wrapped round to a negative offset in the same way. These offsets now raise `ValueError`. Read-only NumPy arrays are accepted, and a failed export no longer leaks memory (#15).
+
 - A sidecar's raw files are now staged next to the primary profiler's, not inside them. Before, a primary that searches its raw directory picked up the sidecar's files too, so `cta profile chakra --sidecar jtop` crashed when it read `jtop_samples.json` as a Chakra trace. With `--keep-raw` the sidecar's files still end up in `<out_dir>/raw/sidecar/` (#13).
 
 - Kineto reads collectives from PyTorch 2.14 and later. On the legacy NCCL process group, a coalesced all-gather or reduce-scatter kernel is launched after its `record_param_comms` op has ended, so it had no sizes and counted 0 bytes; it now takes them from that op. The nccl2 backend, the default from PyTorch 2.15, names its calls `allGatherSingleImpl`, `reduceScatterSingleImpl`, `allToAllSingleImpl` and `all_to_all_v_single`; these now map to their base operations, so all-gather counts its output bytes. Adapter 2.10 refreshes cached results. `tests/real_traces.json` adds a 4-rank capture of these calls on both backends, made with `scripts/e2e/collectives.py` (#85).
