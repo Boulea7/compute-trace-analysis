@@ -34,7 +34,7 @@ Run these before you push. They are the same commands as `.github/workflows/ci.y
 - A change in behaviour needs a test. Unit tests are laid out like `src/cta`.
 - Synthetic traces miss bugs that real captures catch. Always run `python scripts/fetch_real_traces.py` before testing. It downloads the public captures from the Hugging Face dataset into `tests/data_real/` (git-ignored) and checks them against `tests/real_traces.json`. Then run the full suite with `pytest -rs` and check that no test was skipped for missing captures. A pass with those tests skipped doesn't count.
 - A new test that reads real captures must still skip when the files are missing, so the suite runs without them.
-- After changing a profiler or an adapter, run `scripts/e2e/cpu.sh` and, on a GPU machine, `scripts/e2e/gpu.sh`. See `scripts/e2e/README.md`.
+- After changing a profiler or an adapter, run `scripts/e2e/run.sh`, on a GPU machine when you can. It runs the GPU suite and then the CPU suite with its workloads on the GPU, and falls back to the CPU suite when no NVIDIA GPU is visible. See `scripts/e2e/README.md`.
 
 ## Adapters
 

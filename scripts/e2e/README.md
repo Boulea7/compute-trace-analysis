@@ -2,7 +2,11 @@
 
 These scripts run `cta profile` on real training and inference jobs, then check that each bundle analyzes to the same numbers as the raw trace it came from. The unit tests use synthetic traces, so run these after changing a profiler or an adapter.
 
+Start with `run.sh`. On a machine with an NVIDIA GPU it runs `gpu.sh` in `<workdir>/gpu`, then `cpu.sh` in `<workdir>/cpu` with its workloads on the GPU. Without one it falls back to `cpu.sh` alone, and `gpu.sh` on its own prints a `SKIP` line and exits. Both suites share `<workdir>/data`.
+
 ```bash
+scripts/e2e/run.sh /tmp/e2e                  # GPU suite then CPU suite on a GPU machine, else CPU suite
+scripts/e2e/run.sh /tmp/e2e nsys chakra      # only some GPU groups, then the CPU suite
 scripts/e2e/cpu.sh /tmp/e2e                  # cprofile, perf, kineto, chakra, jax, 2-process DDP
 scripts/e2e/gpu.sh /tmp/e2e                  # every GPU group
 scripts/e2e/gpu.sh /tmp/e2e nsys chakra      # only some groups
