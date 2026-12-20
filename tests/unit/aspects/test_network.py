@@ -15,6 +15,7 @@ from cta import table_schemas
 from cta.adapters.kineto import reader
 from cta.adapters.nsys import network_ops
 from cta.analysis import network
+from cta.ingest import discovery
 from tests._fixtures import kineto as synth_kineto
 
 REAL_DIR = pathlib.Path(__file__).resolve().parents[2] / "data_real"
@@ -219,6 +220,46 @@ def test_bandwidth_and_wait_skew() -> None:
     assert skew["skew_us"].to_list() == [pytest.approx(0.3)]
 
 
+def test_bandwidth_counts_devices_in_the_same_process_group() -> None:
+    gpu = _ops({i: [100_000] for i in range(8)}, 10_000_000).with_columns(
+        rank=pl.lit(0), group_size=pl.lit(0)
+    )
+    host = gpu.head(1).with_columns(api=pl.lit("mpi"), device=pl.lit(-1))
+    other = gpu.head(1).with_columns(group=pl.lit("1"), device=pl.lit(8))
+    send = gpu.head(1).with_columns(op=pl.lit("sendrecv"), device=pl.lit(9))
+    rows = network.per_operation(pl.concat([gpu, host, other, send])).filter(
+        pl.col("op") == "allreduce"
+    )
+    weighted = dict(rows.select("api", "weighted_bytes").iter_rows())
+    assert weighted == {"nccl": 150_000_000, "mpi": 10_000_000}
+    assert network.wait_skew_us(gpu)["skew_us"].to_list() == [0.0]
+
+
+def test_wait_skew_pairs_calls_by_rank_and_device() -> None:
+    ops = _ops({0: [900, 200], 1: [400, 300], 2: [700, 900]}, 1024)
+    ops = ops.with_columns(
+        rank=pl.col("rank") // 2, device=pl.col("device") % 2
+    )
+    skew = network.wait_skew_us(ops.reverse())
+    assert skew["skew_us"].to_list() == [pytest.approx(0.6)]
+
+
+@pytest.mark.parametrize(
+    ("api", "op"),
+    [("p2p", "copy"), ("nccl", "sendrecv"), ("xla", "send"), ("xla", "recv")],
+)
+def test_point_to_point_calls_still_match_only_across_ranks(
+    api: str, op: str
+) -> None:
+    ops = _ops({0: [10_000], 1: [12_000]}, 1024, api).with_columns(
+        op=pl.lit(op), start_ns=pl.col("device") * 1_000_000
+    )
+    ops = ops.with_columns(end_ns=pl.col("start_ns") + pl.col("duration_ns"))
+    assert network.wait_skew_us(ops)["skew_us"].to_list() == [2.0]
+    same_rank = ops.with_columns(rank=pl.lit(0))
+    assert network.wait_skew_us(same_rank).is_empty()
+
+
 def test_launch_gap_is_start_minus_launch() -> None:
     ops = _ops({0: [1000, 1000], 1: [400, 1000]}, size=1)
     gap = network.launch_gap_us(ops)
@@ -388,6 +429,38 @@ def test_aspect_compares_two_apis(tmp_path: pathlib.Path) -> None:
     pooled = result.details["by_operation"].row(0, named=True)
     assert pooled["key"] == "allreduce|1-16MB"
     assert pooled["nccl_run"] == pytest.approx(2 * pooled["mpi_run"])
+
+
+@pytest.mark.skipif(
+    not any((REAL_DIR / "f" / "annotated").rglob("*.trace.json.gz")),
+    reason="real captures not fetched (python scripts/fetch_real_traces.py f)",
+)
+def test_real_jax_allreduce_pairs_devices_on_one_rank(
+    tmp_path: pathlib.Path,
+) -> None:
+    bundle = discovery.resolve_bundle(REAL_DIR / "f" / "annotated")
+    paths = plugins.ADAPTERS["jax"].ingest(bundle.artifacts["jax"], tmp_path)
+    ops = pl.read_parquet(paths["network_ops"])
+    calls = ops.filter(pl.col("api") == "nccl", pl.col("op") == "allreduce")
+    assert set(calls["rank"]) == {0}
+    assert set(calls["device"]) == {0, 1}
+    by_device = [
+        calls.filter(pl.col("device") == device)
+        .sort("start_ns")
+        .select("start_ns", "duration_ns")
+        .rows()
+        for device in (0, 1)
+    ]
+    spreads = []
+    for (a, da), (b, db) in zip(*by_device, strict=True):
+        assert max(a, b) < min(a + da, b + db)
+        spreads.append(abs(da - db))
+
+    skew = network.wait_skew_us(ops).filter(
+        pl.col("api") == "nccl", pl.col("op") == "allreduce"
+    )
+    assert skew.height == 1
+    assert skew["skew_us"].item() == pytest.approx(np.mean(spreads) / 1e3)
 
 
 @pytest.mark.skipif(
