@@ -82,7 +82,7 @@ def test_middle_occurrence_keeps_its_tail_but_not_adjacent_steps() -> None:
 
 @pytest.mark.skipif(
     not (REAL_DIR / "g" / "multigpu_gpumetrics.sqlite").is_file(),
-    reason="real multi-GPU nsys capture not downloaded",
+    reason="real captures not fetched (python scripts/fetch_real_traces.py g)",
 )
 @pytest.mark.parametrize(
     ("warmup", "compute_ms", "idle_ms"),
@@ -109,7 +109,7 @@ def test_real_overlap_stops_before_the_second_gpu_repeats_the_step(
 
 @pytest.mark.skipif(
     not any((REAL_DIR / "f" / "plain").rglob("*.trace.json.gz")),
-    reason="real JAX capture not downloaded",
+    reason="real captures not fetched (python scripts/fetch_real_traces.py f)",
 )
 @pytest.mark.filterwarnings("ignore:.*no jax.profiler.StepTraceAnnotation")
 def test_real_overlap_counts_late_jax_kernels(tmp_path: pathlib.Path) -> None:

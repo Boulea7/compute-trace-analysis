@@ -109,7 +109,13 @@ def slice_steps_and_kernels(
     kernels: pl.DataFrame,
     config: models.AnalysisConfig,
 ) -> tuple[pl.DataFrame, pl.DataFrame]:
-    """Restricts steps and kernels to the requested ranks, devices and steps."""
+    """Restricts steps and kernels to the requested ranks, devices and steps.
+
+    When warm-up or a step limit is set and a rank repeats a step number,
+    the returned steps include ``_next_start_ns``. It records the next start
+    of the same step number on that rank before slicing, or null for the
+    last occurrence. Overlap uses it to bound asynchronous kernel launches.
+    """
     session = cache.active_session()
     if session is None:
         return _slice_steps_and_kernels_impl(steps, kernels, config)
