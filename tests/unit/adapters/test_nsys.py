@@ -198,7 +198,7 @@ def test_missing_step_markers_warns(tmp_path: pathlib.Path) -> None:
 
 @pytest.mark.skipif(
     not (REAL_DATA_DIR / "b" / "ranks_rank0.sqlite").exists(),
-    reason="real nsys captures are not in the public dataset yet",
+    reason="local-only nsys captures in b/ (not in the public dataset)",
 )
 def test_real_per_rank_and_multi_gpu_reports(tmp_path: pathlib.Path) -> None:
     rank_reports = [
@@ -225,7 +225,7 @@ def test_real_per_rank_and_multi_gpu_reports(tmp_path: pathlib.Path) -> None:
 
 @pytest.mark.skipif(
     not (REAL_DATA_DIR / "a_nsys" / "single_fp16_gpumetrics.sqlite").exists(),
-    reason="real nsys captures are not in the public dataset yet",
+    reason="local-only nsys capture in a_nsys/ (not in the public dataset)",
 )
 def test_real_gpu_metrics_keep_zero_samples_and_are_windowed(
     tmp_path: pathlib.Path,
@@ -247,7 +247,7 @@ def test_real_gpu_metrics_keep_zero_samples_and_are_windowed(
 
 @pytest.mark.skipif(
     not (REAL_DATA_DIR / "g" / "multigpu_gpumetrics.sqlite").exists(),
-    reason="real multi-GPU nsys capture not downloaded",
+    reason="real captures not fetched (python scripts/fetch_real_traces.py g)",
 )
 def test_real_gpu_metrics_of_two_gpus_keep_their_own_names(
     tmp_path: pathlib.Path,
