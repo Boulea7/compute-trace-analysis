@@ -191,6 +191,38 @@ def test_depth_counts_nodes_on_the_longest_path_not_the_slowest() -> None:
     assert stats.critical_path_ns == 1003
 
 
+@pytest.mark.parametrize("node_ids", [[0, 1, 2, 3, 4], [2, 3, 4, 0, 1]])
+def test_nodes_behind_a_cycle_still_follow_their_predecessors(
+    node_ids: list[int],
+) -> None:
+    ops = [(0, node_id, "compute", 100, 0) for node_id in node_ids]
+    edges = [(0, 0, 1), (0, 1, 0), (0, 1, 2), (0, 2, 3), (0, 3, 4)]
+    with pytest.warns(RuntimeWarning, match="cycle"):
+        stats = _solve(ops, edges)
+    assert (stats.dag_depth, stats.critical_path_ns) == (5, 500)
+    assert (stats.mean_slack_ns, stats.zero_slack_ratio) == (0, 1)
+
+
+def test_an_edge_back_into_a_cycle_does_not_count_in_the_slack() -> None:
+    ops = [
+        (0, 1, "compute", 100, 0),
+        (0, 2, "compute", 100, 0),
+        (0, 3, "compute", 1000, 0),
+    ]
+    with pytest.warns(RuntimeWarning, match="cycle"):
+        stats = _solve(ops, [(0, 1, 2), (0, 2, 1)])
+    assert stats.critical_path_ns == 1000
+    assert stats.mean_slack_ns == pytest.approx(1600 / 3)
+    assert stats.zero_slack_ratio == pytest.approx(1 / 3)
+
+
+def test_a_self_loop_does_not_cut_the_path_behind_it() -> None:
+    ops = [(0, node_id, "compute", 10, 0) for node_id in (1, 2, 3)]
+    with pytest.warns(RuntimeWarning, match="cycle"):
+        stats = _solve(ops, [(0, 1, 1), (0, 1, 2), (0, 2, 3)])
+    assert (stats.dag_depth, stats.critical_path_ns) == (3, 30)
+
+
 def test_a_graph_without_a_cycle_does_not_warn() -> None:
     with warnings.catch_warnings():
         warnings.simplefilter("error")

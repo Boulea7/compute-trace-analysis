@@ -143,9 +143,10 @@ def solve_distributed_dag(nodes: pl.DataFrame, edges: pl.DataFrame) -> DagStats:
     duration are weighted with a nominal 400GbE LogGP cost; a send/recv
     pair splits that cost between its two ends.
 
-    If the graph has a cycle, a ``RuntimeWarning`` is issued and the nodes
-    left unordered are processed in index order, so the results are
-    approximate.
+    If the graph has a cycle, a ``RuntimeWarning`` is issued and the
+    results are approximate: the nodes on or behind the cycle are ordered
+    by a depth-first search in row order, and each edge that points back to
+    an earlier node in that order is left out.
 
     Args:
         nodes: One row per op, with columns ``rank``, ``node_id``,
