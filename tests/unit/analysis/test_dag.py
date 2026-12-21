@@ -2,7 +2,7 @@
 
 Covers critical-path makespan, depth, slack statistics, deterministic
 tie-breaking (lowest predecessor vertex id on tied finish time and depth),
-cycle handling, bad durations and edge-index resolution.
+cycle handling, bad durations, null ids and edge-index resolution.
 """
 
 from __future__ import annotations
@@ -268,6 +268,66 @@ def test_solve_dag_follows_negative_weights() -> None:
     )
     assert (solved["depth"], solved["makespan"]) == (2, -2.0)
     assert solved["critical_compute"] == -2.0
+
+
+def test_key_keeps_integer_values_and_rejects_nulls() -> None:
+    assert dag._key(pl.Series([0, 1, 2], dtype=pl.UInt64)).tolist() == [
+        0,
+        1,
+        2,
+    ]
+    assert dag._key(pl.Series([1, -1], dtype=pl.Int64)).tolist() == [
+        1,
+        2**64 - 1,
+    ]
+    with pytest.raises(ValueError, match="null"):
+        dag._key(pl.Series("node_id", [0, 1, None], dtype=pl.Int64))
+
+
+def test_edge_rows_with_a_null_id_are_left_out() -> None:
+    nodes, _ = _frames([(0, 1, "compute", 1, 0), (0, 2, "compute", 1, 0)], [])
+    edges = pl.DataFrame(
+        {"rank": [0, 0, None], "src_id": [1, None, 1], "dst_id": [2, 2, 2]},
+        schema={"rank": pl.Int64, "src_id": pl.Int64, "dst_id": pl.Int64},
+    )
+    stats = dag.solve_distributed_dag(nodes, edges)
+    assert (stats.num_edges, stats.critical_path_ns) == (1, 2)
+
+
+@pytest.mark.parametrize("column", ["rank", "node_id"])
+def test_a_node_without_an_id_is_an_error(column: str) -> None:
+    nodes, edges = _frames(
+        [(0, 1, "compute", 1, 0), (0, 2, "compute", 1, 0)], [(0, 1, 2)]
+    )
+    nodes = nodes.with_columns(
+        pl.when(pl.col("node_id") == 2).then(pl.col(column)).otherwise(None)
+    )
+    with pytest.raises(ValueError, match=column):
+        dag.solve_distributed_dag(nodes, edges)
+
+
+@pytest.mark.parametrize("column", ["src_rank", "dst_rank", "message_tag"])
+def test_a_send_or_receive_with_a_null_channel_field_is_not_linked(
+    column: str,
+) -> None:
+    nodes, edges = _frames(
+        [
+            (0, 1, "comm_send", 5, 8, 0, 1, 3),
+            (1, 1, "comm_recv", 5, 8, 0, 1, 3),
+        ],
+        [],
+    )
+    assert dag.solve_distributed_dag(nodes, edges).num_edges == 1
+    nodes = nodes.with_columns(
+        pl.when(pl.col("rank") == 0).then(pl.col(column)).otherwise(None)
+    )
+    assert dag.solve_distributed_dag(nodes, edges).num_edges == 0
+
+
+def test_a_null_size_counts_as_zero_bytes() -> None:
+    nodes, edges = _frames([(0, 1, "comm_coll", 5, 0)], [])
+    nodes = nodes.with_columns(pl.lit(None, pl.UInt64).alias("size_bytes"))
+    assert dag.solve_distributed_dag(nodes, edges).cp_comm_bytes == 0
 
 
 def test_a_graph_without_a_cycle_does_not_warn() -> None:

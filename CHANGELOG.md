@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Nullable integer id columns in the execution-graph tables went through float64 on the way to NumPy, so ids were read as float bit patterns and dependency edges stopped matching. Edge rows with a null `rank`, `src_id` or `dst_id` are now left out, a node with a null `rank` or `node_id` raises `ValueError`, a send or receive with a null `src_rank`, `dst_rank` or `message_tag` is not linked, and a null `size_bytes` counts as 0 (#21).
+
 - A negative duration made the execution-graph solver ignore that node's outgoing edges, a NaN duration in the first row turned the critical path and mean slack into NaN, and a comm op with a null duration missed the nominal wire cost. A null, negative or non-finite `duration_ns` now gives a `RuntimeWarning` and counts as 0, or as the nominal wire cost for a comm op. The Cython solver behind it raises `ValueError` for weights that are not finite (#21).
 
 - In an execution graph with a cycle, every node on or behind the cycle was added to the order without passing its finish time on, so all of them started at 0, and a cycle in front of a four-node chain gave a critical path one node long. These nodes are now ordered by a depth-first search, and only the edges that point back into the cycle are left out, in the slack pass as well. The cycle still gives a `RuntimeWarning` (#21).

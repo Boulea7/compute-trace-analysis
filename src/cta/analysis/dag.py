@@ -116,7 +116,12 @@ def prepare_dag(nodes: pl.DataFrame, edges: pl.DataFrame) -> DagGraph:
         op_class.is_in(["comm_send", "comm_recv"]).fill_null(False).to_numpy()
     )
     duration_ns = indexed["duration_ns"].cast(pl.Float64).to_numpy()
-    size_bytes = indexed["size_bytes"].to_numpy().astype(np.int64, copy=False)
+    size_bytes = (
+        indexed["size_bytes"]
+        .fill_null(0)
+        .to_numpy()
+        .astype(np.int64, copy=False)
+    )
     return DagGraph(
         num_nodes=num_nodes,
         weights_ns=_node_weights_ns(duration_ns, is_comm, is_p2p, size_bytes),
@@ -146,8 +151,10 @@ def solve_distributed_dag(nodes: pl.DataFrame, edges: pl.DataFrame) -> DagStats:
     by a depth-first search in row order, and each edge that points back to
     an earlier node in that order is left out.
 
-    A null, negative or non-finite duration gives a ``RuntimeWarning``;
-    such a node weighs nothing, or the nominal cost if it is a comm op.
+    A null, negative or non-finite duration also gives a
+    ``RuntimeWarning``; such a node weighs nothing, or the nominal cost if
+    it is a comm op. Edge rows with a null rank or node id are left out, as
+    are links for a send or receive whose channel has a null field.
 
     Args:
         nodes: One row per op, with columns ``rank``, ``node_id``,
@@ -159,6 +166,9 @@ def solve_distributed_dag(nodes: pl.DataFrame, edges: pl.DataFrame) -> DagStats:
 
     Returns:
         The graph statistics; all zero for a graph without nodes.
+
+    Raises:
+        ValueError: If a node has a null ``rank`` or ``node_id``.
     """
     graph = prepare_dag(nodes, edges)
     num_nodes = graph.num_nodes
@@ -200,7 +210,12 @@ def _key(column: pl.Series) -> np.ndarray:
     Unsigned columns keep their value; signed ones are read as the bit pattern
     of their 64-bit value, so the same number in a signed and an unsigned
     column gives the same key.
+
+    Raises:
+        ValueError: If the column has a null.
     """
+    if column.null_count():
+        raise ValueError(f"column {column.name!r} has null values")
     if column.dtype.is_unsigned_integer():
         return column.cast(pl.UInt64).to_numpy()
     return column.cast(pl.Int64).to_numpy().view(np.uint64)
@@ -334,20 +349,26 @@ def _global_edges(
     Returns:
         Two equally long arrays: edge sources and edge destinations. An
         edge can appear more than once.
+
+    Raises:
+        ValueError: If a node has a null ``rank`` or ``node_id``.
     """
-    op_class = indexed["op_class"]
+    channel = ["src_rank", "dst_rank", "message_tag"]
+    linkable = pl.all_horizontal(pl.col(channel).is_not_null())
+    links = indexed.select(
+        pl.col(channel).cast(pl.Int64).fill_null(0),
+        is_send=(pl.col("op_class") == "comm_send").fill_null(False) & linkable,
+        is_recv=(pl.col("op_class") == "comm_recv").fill_null(False) & linkable,
+    )
+    edges = edges.drop_nulls(["rank", "src_id", "dst_id"])
     sources, destinations, _ = build_dag_edges(
         _key(indexed["rank"]),
         _key(indexed["node_id"]),
-        np.ascontiguousarray(
-            (op_class == "comm_send").fill_null(False).to_numpy()
-        ),
-        np.ascontiguousarray(
-            (op_class == "comm_recv").fill_null(False).to_numpy()
-        ),
-        np.ascontiguousarray(indexed["src_rank"].cast(pl.Int64).to_numpy()),
-        np.ascontiguousarray(indexed["dst_rank"].cast(pl.Int64).to_numpy()),
-        np.ascontiguousarray(indexed["message_tag"].cast(pl.Int64).to_numpy()),
+        links["is_send"].to_numpy(),
+        links["is_recv"].to_numpy(),
+        links["src_rank"].to_numpy(),
+        links["dst_rank"].to_numpy(),
+        links["message_tag"].to_numpy(),
         _key(edges["rank"]),
         _key(edges["src_id"]),
         _key(edges["dst_id"]),
