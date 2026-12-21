@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import gzip
+import json
+import os
 import pathlib
+import subprocess
+import sys
 import zlib
 
 import polars as pl
@@ -153,3 +157,41 @@ def test_directory_skips_ncu_csv_exports_next_to_their_report(
         [run_dir / "gemm.ncu-rep", run_dir / "gemm_raw.csv"]
     )
     assert len(listed.artifacts["ncu"].paths) == 2
+
+
+@pytest.mark.parametrize("name", ["bundle.yaml", "bundle.json"])
+def test_directory_reads_utf8_metadata_under_an_ascii_locale(
+    tmp_path: pathlib.Path, name: str
+) -> None:
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "gemm.ncu-rep").write_bytes(b"")
+    (run_dir / name).write_text(
+        json.dumps(
+            {"model": "Llama 3 \u2014 r\u00e9sum\u00e9"}, ensure_ascii=False
+        ),
+        encoding="utf-8",
+    )
+    script = (
+        "import json, pathlib, sys\n"
+        "from cta.ingest import discovery\n"
+        "bundle = discovery.resolve_bundle(pathlib.Path(sys.argv[1]))\n"
+        "print(json.dumps(bundle.metadata))\n"
+    )
+    env = {
+        **os.environ,
+        "LC_ALL": "C",
+        "PYTHONUTF8": "0",
+        "PYTHONCOERCECLOCALE": "0",
+    }
+    completed = subprocess.run(
+        [sys.executable, "-c", script, str(run_dir)],
+        env=env,
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
+    metadata = json.loads(completed.stdout)
+    assert metadata["model"] == "Llama 3 \u2014 r\u00e9sum\u00e9"

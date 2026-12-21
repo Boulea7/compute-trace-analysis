@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Bundle metadata (`bundle.yaml`, `bundle.yml` or `bundle.json` in a run directory) is now read as UTF-8, the encoding `cta profile` writes it in. Before, it was read in the locale's encoding, so a run directory whose metadata held a character such as `é` or `—` failed with `UnicodeDecodeError` under an ASCII locale such as `LC_ALL=C`, and came out garbled under a Latin-1 one.
+
 - TensorRT imports used to crash on a null `startComputeMs`, report null precision as `NONE` and replace a zero layer median with the average. Queries missing either compute timestamp are now skipped, precision falls back to the next available field (or `UNKNOWN`), and a measured zero stays zero. Null engine layer names and tactics no longer appear as `None`; layer types and tactics use their alternate fields when available. Timing and engine adapters v1.1 and profile adapter v1.2 refresh the affected cache entries (#47).
 
 - The overlap report now includes GPU kernels that finish after the CPU step that launched them. Before, a busy GPU could appear completely idle when its work started after the last selected step ended (#34).
