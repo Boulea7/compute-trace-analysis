@@ -429,6 +429,117 @@ def test_aspect_compares_two_apis(tmp_path: pathlib.Path) -> None:
     pooled = result.details["by_operation"].row(0, named=True)
     assert pooled["key"] == "allreduce|1-16MB"
     assert pooled["nccl_run"] == pytest.approx(2 * pooled["mpi_run"])
+    assert pooled["speedup"] == pytest.approx(2.0)
+
+
+def _run_aspect(
+    tmp_path: pathlib.Path,
+    trials_by_group: dict[str, list[pl.DataFrame]],
+    config: models.AnalysisConfig | None = None,
+    steps: pl.DataFrame | None = None,
+) -> models.AspectResult:
+    groups = []
+    tables: dict[str, list[dict[str, pathlib.Path]]] = {}
+    for name, trials in trials_by_group.items():
+        groups.append(models.TrialGroup(name, name, ()))
+        tables[name] = []
+        for i, ops in enumerate(trials):
+            paths = {"kineto.network_ops": tmp_path / f"{name}_{i}.parquet"}
+            ops.write_parquet(paths["kineto.network_ops"])
+            if steps is not None:
+                paths["kineto.steps"] = tmp_path / f"{name}_{i}_steps.parquet"
+                steps.write_parquet(paths["kineto.steps"])
+            tables[name].append(paths)
+    return plugins.ASPECTS["network"].run(
+        tuple(groups), tables, config or models.AnalysisConfig()
+    )
+
+
+def _summary(result: models.AspectResult, label: str) -> dict[str, float]:
+    return dict(result.summary.select("metric", label).iter_rows())
+
+
+def test_detail_tables_do_not_grow_with_the_trial_count(
+    tmp_path: pathlib.Path,
+) -> None:
+    ops = _ops({0: [1000, 2000], 1: [1500, 2500]}, 1 << 22)
+    result = _run_aspect(tmp_path, {"two": [ops] * 2, "three": [ops] * 3})
+    for table in result.details.values():
+        row = table.row(0, named=True)
+        assert row["two"] == pytest.approx(row["three"])
+        assert row["delta"] == pytest.approx(0.0)
+        assert row["two_count"] == row["three_count"] == 4
+
+
+def test_bucket_times_leave_out_posted_calls_and_add_up_to_comm_time(
+    tmp_path: pathlib.Path,
+) -> None:
+    large = _ops({rank: [1000] for rank in range(8)}, 1 << 22)
+    small = _ops({rank: [500] for rank in range(2)}, 100)
+    posted = large.head(1).with_columns(
+        posted=pl.lit(True), duration_ns=pl.lit(1_000_000, pl.Int64)
+    )
+    result = _run_aspect(tmp_path, {"run": [pl.concat([large, small, posted])]})
+    rows = _summary(result, "run")
+    assert rows["time_ms|nccl|allreduce|1-16MB"] == pytest.approx(0.001)
+    assert rows["time_ms|nccl|allreduce|<1KB"] == pytest.approx(0.000125)
+    assert rows["comm_time_ms|nccl"] == pytest.approx(0.001125)
+    assert rows["comm_calls|nccl"] == 11
+    by_api = dict(result.details["by_api"].select("key", "run").iter_rows())
+    assert by_api["nccl|allreduce|1-16MB"] == pytest.approx(0.001)
+
+
+def test_times_are_per_device_on_a_single_process_multi_gpu_trace(
+    tmp_path: pathlib.Path,
+) -> None:
+    one_process = _ops({gpu: [1000] for gpu in range(8)}, 1 << 22)
+    one_process = one_process.with_columns(rank=pl.lit(0, pl.Int32))
+    eight_ranks = _ops({rank: [1000] for rank in range(8)}, 1 << 22)
+    result = _run_aspect(
+        tmp_path, {"process": [one_process], "ranks": [eight_ranks]}
+    )
+    rows = {row["metric"]: row for row in result.summary.iter_rows(named=True)}
+    for metric in ("comm_time_ms|nccl", "time_ms|nccl|allreduce|1-16MB"):
+        assert rows[metric]["baseline"] == pytest.approx(0.001)
+        assert rows[metric]["candidate"] == pytest.approx(0.001)
+
+
+def test_unsized_calls_get_no_bandwidth_row(tmp_path: pathlib.Path) -> None:
+    sized = _ops({0: [1000], 1: [1000]}, 1 << 22)
+    unsized = _ops({0: [1000], 1: [1000]}, 0)
+    result = _run_aspect(tmp_path, {"run": [pl.concat([sized, unsized])]})
+    assert result.details["by_operation"]["key"].to_list() == [
+        "allreduce|1-16MB"
+    ]
+    assert "time_ms|nccl|allreduce|unknown" in _summary(result, "run")
+
+
+@pytest.mark.parametrize("with_steps", [False, True])
+def test_rank_and_device_filters_keep_host_calls(
+    tmp_path: pathlib.Path, with_steps: bool
+) -> None:
+    gpu = _ops({rank: [1000] for rank in range(4)}, 1 << 22)
+    host = _ops({rank: [1000] for rank in range(4)}, 1 << 22, "mpi")
+    host = host.with_columns(device=pl.lit(-1))
+    steps = pl.DataFrame(
+        {
+            "step": [0] * 4,
+            "start_ns": [0] * 4,
+            "end_ns": [10_000] * 4,
+            "duration_ns": [10_000] * 4,
+            "rank": list(range(4)),
+        },
+        schema=table_schemas.STEPS,
+    )
+    result = _run_aspect(
+        tmp_path,
+        {"run": [pl.concat([gpu, host])]},
+        models.AnalysisConfig(ranks=(0, 1, 2), devices=(1, 2, 3)),
+        steps if with_steps else None,
+    )
+    rows = _summary(result, "run")
+    assert rows["comm_calls|nccl"] == 2
+    assert rows["comm_calls|mpi"] == 3
 
 
 @pytest.mark.skipif(

@@ -439,6 +439,26 @@ def test_compare_entity_tables_survives_an_empty_untyped_group() -> None:
     assert diff["delta"].to_list() == [2.0]
 
 
+@pytest.mark.parametrize(
+    ("lower_is_better", "speedup"), [(True, 0.5), (False, 2.0)]
+)
+def test_compare_entity_tables_speedup_follows_the_direction(
+    lower_is_better: bool, speedup: float
+) -> None:
+    tables = [
+        pl.DataFrame({"key": ["allreduce|1-16MB"], "busbw": [value]})
+        for value in (100.0, 200.0)
+    ]
+    diff = stats.compare_entity_tables(
+        ["base", "cand"],
+        tables,
+        key_column="key",
+        value_column="busbw",
+        lower_is_better=lower_is_better,
+    )
+    assert diff["speedup"].to_list() == [speedup]
+
+
 def test_three_group_comparison_fails_gates_per_candidate(
     tmp_path: pathlib.Path,
 ) -> None:
