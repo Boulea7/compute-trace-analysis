@@ -11,6 +11,10 @@ import cta
 from cta.profiling import bundle as bundle_mod
 from cta.profiling import recorder as recorder_mod
 
+REAL_CPU_DIR = (
+    pathlib.Path(__file__).resolve().parents[2] / "data_real" / "i" / "cprofile"
+)
+
 
 def _make_cpu_bundle(
     tmp_path: pathlib.Path,
@@ -189,3 +193,37 @@ def test_cpu_widens_narrow_columns_before_summing(
     assert values["top1_share_pct"] == 100
     assert report.to_polars("cpu", table="by_function")["run"].item() == 1500
     assert report.to_polars("cpu", table="by_cum_time")["run"].item() == 2000
+
+
+@pytest.mark.parametrize("workload", ["resnet", "gpt2"])
+def test_cpu_total_is_the_mean_over_real_ranks(
+    tmp_path: pathlib.Path, workload: str
+) -> None:
+    run = REAL_CPU_DIR / workload / "ranks4"
+    if not (run / "rank3" / "cta_profile.json").exists():
+        pytest.skip(
+            "real captures not fetched (python scripts/fetch_real_traces.py i)"
+        )
+    tables = [
+        pl.read_parquet(path)
+        for path in sorted(run.glob("rank*/tables/cpu_functions.parquet"))
+    ]
+    per_rank_ms = [float(table["self_ns"].sum()) / 1e6 for table in tables]
+
+    def summary(ranks: list[int] | None) -> dict[str, float]:
+        report = cta.analyze(
+            run,
+            aspects=["cpu"],
+            ranks=ranks,
+            label="run",
+            cache_dir=tmp_path / ".cache",
+        )
+        return {
+            row["metric"]: row["run"]
+            for row in report.to_polars("cpu").iter_rows(named=True)
+        }
+
+    values = summary(None)
+    assert values["total_cpu_ms"] == pytest.approx(sum(per_rank_ms) / 4)
+    assert values["unique_functions"] == pl.concat(tables)["name"].n_unique()
+    assert summary([2])["total_cpu_ms"] == pytest.approx(per_rank_ms[2])

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The overlap report now includes GPU kernels that finish after the CPU step that launched them. Before, a busy GPU could appear completely idle when its work started after the last selected step ended (#34).
+
 - Network wait skew now matches collective calls across devices even when they share a rank. When the group size is missing, bus bandwidth counts distinct (rank, device) pairs seen in collectives within each API and group. This assumes every observed endpoint participates. Without group identifiers, separate replica groups can inflate bandwidth and mix unrelated calls in wait skew. Before, an eight-device allreduce on one rank used a factor of 1 instead of 1.75 and reported no wait skew (#19).
 
 - CPU function and module times, calls and samples now use the same per-rank mean as total CPU time. Previously, adding ranks inflated the details, and a shared function name could show more self time than cumulative time. CPU tables without a rank column now count as rank 0 instead of raising an error (#33).
