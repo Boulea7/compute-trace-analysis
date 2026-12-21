@@ -102,7 +102,7 @@ class CriticalPathAspect(plugins.Aspect):
                 ("cp_compute_us", "us", True),
                 ("cp_exposed_comm_us", "us", True),
                 ("cp_comm_mb", "MB", True),
-                ("dag_depth", "hops", True),
+                ("dag_depth", "nodes", True),
                 ("num_nodes", "count", True),
                 ("num_edges", "count", True),
                 ("mean_slack_us", "us", False),

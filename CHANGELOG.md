@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The `critical_path` aspect gave `dag_depth` the unit `hops`, but it counts nodes, so a graph of one node has depth 1. The unit is now `nodes` (#21).
+
 - Nullable integer id columns in the execution-graph tables went through float64 on the way to NumPy, so ids were read as float bit patterns and dependency edges stopped matching. Edge rows with a null `rank`, `src_id` or `dst_id` are now left out, a node with a null `rank` or `node_id` raises `ValueError`, a send or receive with a null `src_rank`, `dst_rank` or `message_tag` is not linked, and a null `size_bytes` counts as 0 (#21).
 
 - A negative duration made the execution-graph solver ignore that node's outgoing edges, a NaN duration in the first row turned the critical path and mean slack into NaN, and a comm op with a null duration missed the nominal wire cost. A null, negative or non-finite `duration_ns` now gives a `RuntimeWarning` and counts as 0, or as the nominal wire cost for a comm op. The Cython solver behind it raises `ValueError` for weights that are not finite (#21).
