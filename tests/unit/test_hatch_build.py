@@ -35,14 +35,8 @@ def test_parse_build_jobs_defaults_and_validation() -> None:
             hatch_build.parse_build_jobs({"CTA_BUILD_JOBS": bad})
 
 
-def test_extra_compile_args_by_platform() -> None:
-    assert hatch_build.extra_compile_args("linux") == ["-O3"]
-    assert hatch_build.extra_compile_args("darwin") == ["-O3"]
-    assert hatch_build.extra_compile_args("win32") == ["/O2"]
-
-
 def test_extension_specs_cover_all_cython_modules() -> None:
-    specs = hatch_build.extension_specs(_ROOT, "/inc/numpy", platform="linux")
+    specs = hatch_build.extension_specs(_ROOT, "/inc/numpy")
     names = [spec["name"] for spec in specs]
     assert names == list(hatch_build.EXTENSION_MODULES)
     for spec in specs:

@@ -12,7 +12,6 @@ from __future__ import annotations
 from collections.abc import Mapping
 import os
 import pathlib
-import sys
 from typing import Any
 
 from hatchling.builders.hooks.plugin.interface import BuildHookInterface
@@ -50,14 +49,6 @@ def parse_build_jobs(env: Mapping[str, str]) -> int:
     return int(raw)
 
 
-def extra_compile_args(platform: str | None = None) -> list[str]:
-    """Returns C compiler optimization flags for the target platform."""
-    plat = sys.platform if platform is None else platform
-    if plat == "win32":
-        return ["/O2"]
-    return ["-O3"]
-
-
 def extension_source(root: pathlib.Path, module_name: str) -> pathlib.Path:
     """Returns the ``.pyx`` source path for a dotted ``cta.*`` module name."""
     parts = module_name.split(".")
@@ -67,19 +58,16 @@ def extension_source(root: pathlib.Path, module_name: str) -> pathlib.Path:
 def extension_specs(
     root: pathlib.Path,
     numpy_include: str,
-    platform: str | None = None,
 ) -> list[dict[str, Any]]:
     """Returns setuptools Extension kwargs for every Cython extension module.
 
     Args:
         root: Repository root directory.
         numpy_include: Path returned by ``numpy.get_include()``.
-        platform: Target ``sys.platform`` string (defaults to current).
 
     Returns:
         List of keyword dicts for ``setuptools.Extension``.
     """
-    cflags = extra_compile_args(platform)
     specs: list[dict[str, Any]] = []
     for module_name in EXTENSION_MODULES:
         src = extension_source(root, module_name)
@@ -91,7 +79,7 @@ def extension_specs(
                 "define_macros": [
                     ("NPY_NO_DEPRECATED_API", "NPY_1_7_API_VERSION")
                 ],
-                "extra_compile_args": cflags,
+                "extra_compile_args": ["-O3"],
                 "language": "c",
             }
         )
