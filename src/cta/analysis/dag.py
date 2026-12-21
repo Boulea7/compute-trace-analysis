@@ -28,8 +28,8 @@ class DagStats:
         num_nodes: Number of nodes (ops) across all ranks.
         num_edges: Number of distinct edges: intra-rank dependencies plus
             matched inter-rank send -> recv links.
-        dag_depth: Largest number of nodes on a longest (by time) path into
-            any node.
+        dag_depth: Number of nodes on the path with the most nodes,
+            whatever their durations.
         critical_path_ns: Length of the critical path (the makespan).
         cp_compute_ns: Compute time on the critical path.
         cp_exposed_comm_ns: Communication time on the critical path.
@@ -83,7 +83,8 @@ def prepare_dag(nodes: pl.DataFrame, edges: pl.DataFrame) -> DagGraph:
     links that pair the k-th send with the k-th receive of each
     (src_rank, dst_rank, message_tag) channel. Comm ops without a recorded
     duration are weighted with a nominal 400GbE LogGP cost; a send/recv pair
-    splits that cost between its two ends.
+    splits that cost between its two ends. A null, negative or non-finite
+    duration gives a ``RuntimeWarning``.
 
     Args:
         nodes: One row per op; see ``solve_distributed_dag``.
@@ -93,10 +94,19 @@ def prepare_dag(nodes: pl.DataFrame, edges: pl.DataFrame) -> DagGraph:
     Returns:
         The graph; empty for a table without nodes.
     """
+    graph, bad_durations = _prepare_dag(nodes, edges)
+    _warn_bad_durations(bad_durations, graph.num_nodes)
+    return graph
+
+
+def _prepare_dag(
+    nodes: pl.DataFrame, edges: pl.DataFrame
+) -> tuple[DagGraph, int]:
+    """Returns ``prepare_dag``'s graph and the count of bad durations."""
     num_nodes = nodes.height
     if num_nodes == 0:
         empty = np.empty(0)
-        return DagGraph(
+        empty_graph = DagGraph(
             0,
             empty.astype(np.float64),
             empty.astype(np.bool_),
@@ -105,6 +115,7 @@ def prepare_dag(nodes: pl.DataFrame, edges: pl.DataFrame) -> DagGraph:
             empty.astype(np.uint32),
             empty.astype(np.uint32),
         )
+        return empty_graph, 0
     # Contiguous global vertex ids 0..N-1 across all ranks.
     indexed = nodes.with_row_index("vid")
     edge_src, edge_dst = _global_edges(indexed, edges)
@@ -115,11 +126,14 @@ def prepare_dag(nodes: pl.DataFrame, edges: pl.DataFrame) -> DagGraph:
     is_p2p = (
         op_class.is_in(["comm_send", "comm_recv"]).fill_null(False).to_numpy()
     )
-    duration_ns = (
-        indexed["duration_ns"].to_numpy().astype(np.float64, copy=False)
+    duration_ns = indexed["duration_ns"].cast(pl.Float64).to_numpy()
+    size_bytes = (
+        indexed["size_bytes"]
+        .fill_null(0)
+        .to_numpy()
+        .astype(np.int64, copy=False)
     )
-    size_bytes = indexed["size_bytes"].to_numpy().astype(np.int64, copy=False)
-    return DagGraph(
+    graph = DagGraph(
         num_nodes=num_nodes,
         weights_ns=_node_weights_ns(duration_ns, is_comm, is_p2p, size_bytes),
         is_comm=np.ascontiguousarray(is_comm),
@@ -128,6 +142,18 @@ def prepare_dag(nodes: pl.DataFrame, edges: pl.DataFrame) -> DagGraph:
         edge_src=np.ascontiguousarray(edge_src, dtype=np.uint32),
         edge_dst=np.ascontiguousarray(edge_dst, dtype=np.uint32),
     )
+    return graph, int(np.count_nonzero(_is_bad_duration(duration_ns)))
+
+
+def _warn_bad_durations(count: int, num_nodes: int) -> None:
+    """Warns, at the caller of the public function, about bad durations."""
+    if count:
+        warnings.warn(
+            f"{count} of {num_nodes} nodes have a null, negative or "
+            "non-finite duration_ns; critical-path results are approximate.",
+            RuntimeWarning,
+            stacklevel=3,
+        )
 
 
 def solve_distributed_dag(nodes: pl.DataFrame, edges: pl.DataFrame) -> DagStats:
@@ -143,9 +169,15 @@ def solve_distributed_dag(nodes: pl.DataFrame, edges: pl.DataFrame) -> DagStats:
     duration are weighted with a nominal 400GbE LogGP cost; a send/recv
     pair splits that cost between its two ends.
 
-    If the graph has a cycle, a ``RuntimeWarning`` is issued and the nodes
-    left unordered are processed in index order, so the results are
-    approximate.
+    If the graph has a cycle, a ``RuntimeWarning`` is issued and the
+    results are approximate: the nodes on or behind the cycle are ordered
+    by a depth-first search in row order, and each edge that points back to
+    an earlier node in that order is left out.
+
+    A null, negative or non-finite duration also gives a
+    ``RuntimeWarning``; such a node weighs nothing, or the nominal cost if
+    it is a comm op. Edge rows with a null rank or node id are left out, as
+    are links for a send or receive whose channel has a null field.
 
     Args:
         nodes: One row per op, with columns ``rank``, ``node_id``,
@@ -157,8 +189,12 @@ def solve_distributed_dag(nodes: pl.DataFrame, edges: pl.DataFrame) -> DagStats:
 
     Returns:
         The graph statistics; all zero for a graph without nodes.
+
+    Raises:
+        ValueError: If a node has a null ``rank`` or ``node_id``.
     """
-    graph = prepare_dag(nodes, edges)
+    graph, bad_durations = _prepare_dag(nodes, edges)
+    _warn_bad_durations(bad_durations, graph.num_nodes)
     num_nodes = graph.num_nodes
     if num_nodes == 0:
         return DagStats(0, 0, 0, 0.0, 0.0, 0.0, 0, 0.0, 0.0)
@@ -198,7 +234,12 @@ def _key(column: pl.Series) -> np.ndarray:
     Unsigned columns keep their value; signed ones are read as the bit pattern
     of their 64-bit value, so the same number in a signed and an unsigned
     column gives the same key.
+
+    Raises:
+        ValueError: If the column has a null.
     """
+    if column.null_count():
+        raise ValueError(f"column {column.name!r} has null values")
     if column.dtype.is_unsigned_integer():
         return column.cast(pl.UInt64).to_numpy()
     return column.cast(pl.Int64).to_numpy().view(np.uint64)
@@ -332,20 +373,26 @@ def _global_edges(
     Returns:
         Two equally long arrays: edge sources and edge destinations. An
         edge can appear more than once.
+
+    Raises:
+        ValueError: If a node has a null ``rank`` or ``node_id``.
     """
-    op_class = indexed["op_class"]
+    channel = ["src_rank", "dst_rank", "message_tag"]
+    linkable = pl.all_horizontal(pl.col(channel).is_not_null())
+    links = indexed.select(
+        pl.col(channel).cast(pl.Int64).fill_null(0),
+        is_send=(pl.col("op_class") == "comm_send").fill_null(False) & linkable,
+        is_recv=(pl.col("op_class") == "comm_recv").fill_null(False) & linkable,
+    )
+    edges = edges.drop_nulls(["rank", "src_id", "dst_id"])
     sources, destinations, _ = build_dag_edges(
         _key(indexed["rank"]),
         _key(indexed["node_id"]),
-        np.ascontiguousarray(
-            (op_class == "comm_send").fill_null(False).to_numpy()
-        ),
-        np.ascontiguousarray(
-            (op_class == "comm_recv").fill_null(False).to_numpy()
-        ),
-        np.ascontiguousarray(indexed["src_rank"].cast(pl.Int64).to_numpy()),
-        np.ascontiguousarray(indexed["dst_rank"].cast(pl.Int64).to_numpy()),
-        np.ascontiguousarray(indexed["message_tag"].cast(pl.Int64).to_numpy()),
+        links["is_send"].to_numpy(),
+        links["is_recv"].to_numpy(),
+        links["src_rank"].to_numpy(),
+        links["dst_rank"].to_numpy(),
+        links["message_tag"].to_numpy(),
         _key(edges["rank"]),
         _key(edges["src_id"]),
         _key(edges["dst_id"]),
@@ -370,8 +417,10 @@ def _node_weights_ns(
 ) -> np.ndarray:
     """Returns node weights: the recorded duration, or a nominal comm cost.
 
-    Comm ops without a positive recorded duration get the nominal wire cost;
-    for a send or recv it is halved, since each end carries half of it.
+    Comm ops without a positive, finite recorded duration get the nominal
+    wire cost; for a send or recv it is halved, since each end carries half
+    of it. Other ops with a negative or non-finite duration (a null reads
+    as NaN) weigh nothing.
 
     Args:
         duration_ns: Recorded duration of each node.
@@ -383,6 +432,7 @@ def _node_weights_ns(
         The weight of each node.
     """
     weights_ns = duration_ns.copy()
+    weights_ns[_is_bad_duration(weights_ns)] = 0.0
     is_unrecorded_comm = is_comm & (weights_ns <= 0.0)
     if np.any(is_unrecorded_comm):
         is_unrecorded_p2p = is_p2p & is_unrecorded_comm
@@ -394,3 +444,8 @@ def _node_weights_ns(
             size_bytes[is_collective]
         )
     return weights_ns
+
+
+def _is_bad_duration(duration_ns: np.ndarray) -> np.ndarray:
+    """Returns which durations are negative or not finite."""
+    return ~np.isfinite(duration_ns) | (duration_ns < 0.0)

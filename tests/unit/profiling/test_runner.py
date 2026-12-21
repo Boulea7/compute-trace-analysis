@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 import pathlib
 import sys
+import types
 
 import pytest
 
@@ -33,10 +34,33 @@ class _FakeObserver:
         pass
 
 
+class _FakeKineto:
+    def __init__(self, **kwargs: object) -> None:
+        pass
+
+    def __enter__(self) -> None:
+        pass
+
+    def __exit__(self, *args: object) -> None:
+        pass
+
+    def export_chrome_trace(self, path: str) -> None:
+        pathlib.Path(path).write_text('{"traceEvents": []}')
+
+
+_FAKE_TORCH_PROFILER = types.SimpleNamespace(
+    ExecutionTraceObserver=_FakeObserver,
+    profile=_FakeKineto,
+    ProfilerActivity=types.SimpleNamespace(CPU="cpu"),
+)
+
+
 def test_session_keeps_sidecar_raw_out_of_primary_raw_dir(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(chakra_prof, "_import_observer", lambda: _FakeObserver)
+    monkeypatch.setattr(
+        chakra_prof, "_import_profiler", lambda: _FAKE_TORCH_PROFILER
+    )
     out_dir = tmp_path / "run"
     with cta.profile(
         "chakra",
@@ -96,7 +120,9 @@ def test_profile_command_keeps_sidecar_raw_out_of_primary_raw_dir(
 def test_failed_session_keeps_sidecar_raw(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(chakra_prof, "_import_observer", lambda: _FakeObserver)
+    monkeypatch.setattr(
+        chakra_prof, "_import_profiler", lambda: _FAKE_TORCH_PROFILER
+    )
     out_dir = tmp_path / "run"
     with (
         pytest.raises(RuntimeError, match="boom"),
