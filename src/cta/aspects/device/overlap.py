@@ -28,20 +28,41 @@ def _overlap_per_device(
     """Sums compute/comm overlap over every (rank, device) timeline.
 
     Each device is its own timeline and each rank has its own clock, so
-    overlap is computed per (rank, device) inside that rank's step window and
-    then summed.
+    each rank's window spans its steps and the kernels they launched, even
+    when a kernel runs after its CPU step ends. Devices share that window.
 
     Args:
         steps: Kept steps, used for each rank's window.
-        kernels: Kept kernels with ``rank``, ``device``, ``category``,
+        kernels: Kept kernels with ``rank``, ``step``, ``device``, ``category``,
             ``start_ns`` and ``end_ns`` columns.
 
     Returns:
         ``(compute_only, comm_only, overlap, idle, window)`` in ns.
     """
+    bounds = steps.select("rank", "start_ns", "end_ns")
+    if "step" in kernels.columns and "step" in steps.columns and steps.height:
+        launched = kernels.select("rank", "step", "start_ns", "end_ns").filter(
+            pl.col("end_ns") > pl.col("start_ns")
+        )
+        if "_next_start_ns" in steps.columns:
+            # A rank's slice keeps consecutive occurrences of each step.
+            spans = steps.group_by("rank", "step").agg(
+                pl.col("start_ns").first().alias("_first_ns"),
+                pl.col("_next_start_ns").last(),
+            )
+            launched = launched.join(spans, on=["rank", "step"]).filter(
+                pl.col("start_ns") >= pl.col("_first_ns"),
+                pl.col("_next_start_ns").is_null()
+                | (pl.col("start_ns") < pl.col("_next_start_ns")),
+            )
+        else:
+            launched = launched.join(steps, on=["rank", "step"], how="semi")
+        bounds = pl.concat(
+            [bounds, launched.select(bounds.columns)], how="vertical_relaxed"
+        )
     window_by_rank = {
         int(row["rank"]): (int(row["w0"]), int(row["w1"]))
-        for row in steps.group_by("rank")
+        for row in bounds.group_by("rank")
         .agg(
             pl.col("start_ns").min().alias("w0"),
             pl.col("end_ns").max().alias("w1"),
