@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A negative duration made the execution-graph solver ignore that node's outgoing edges, a NaN duration in the first row turned the critical path and mean slack into NaN, and a comm op with a null duration missed the nominal wire cost. A null, negative or non-finite `duration_ns` now gives a `RuntimeWarning` and counts as 0, or as the nominal wire cost for a comm op. The Cython solver behind it raises `ValueError` for weights that are not finite (#21).
+
 - In an execution graph with a cycle, every node on or behind the cycle was added to the order without passing its finish time on, so all of them started at 0, and a cycle in front of a four-node chain gave a critical path one node long. These nodes are now ordered by a depth-first search, and only the edges that point back into the cycle are left out, in the slack pass as well. The cycle still gives a `RuntimeWarning` (#21).
 
 - `dag_depth` in the `critical_path` aspect counted the nodes on the slowest path into each node, so a short branch with a long op hid a longer chain behind it: `1 -> 2 -> 3 -> 5 -> 6 -> 7` joined by a 1000 ns op `4 -> 5` gave 4 instead of 6. It is now the number of nodes on the longest path, whatever the durations, so regression gates on `dag_depth` may see higher values. The critical path and slack do not change (#21).

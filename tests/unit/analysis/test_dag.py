@@ -2,7 +2,7 @@
 
 Covers critical-path makespan, depth, slack statistics, deterministic
 tie-breaking (lowest predecessor vertex id on tied finish time and depth),
-cycle handling, and edge-index resolution.
+cycle handling, bad durations and edge-index resolution.
 """
 
 from __future__ import annotations
@@ -221,6 +221,53 @@ def test_a_self_loop_does_not_cut_the_path_behind_it() -> None:
     with pytest.warns(RuntimeWarning, match="cycle"):
         stats = _solve(ops, [(0, 1, 1), (0, 1, 2), (0, 2, 3)])
     assert (stats.dag_depth, stats.critical_path_ns) == (3, 30)
+
+
+@pytest.mark.parametrize("duration", [-5.0, float("nan"), float("inf")])
+def test_a_bad_compute_duration_warns_and_weighs_nothing(
+    duration: float,
+) -> None:
+    ops = [(0, 1, "compute", duration, 0), (0, 2, "compute", 3, 0)]
+    with pytest.warns(RuntimeWarning, match="duration_ns"):
+        stats = _solve(ops, [(0, 1, 2)])
+    assert (stats.dag_depth, stats.critical_path_ns) == (2, 3)
+    assert stats.mean_slack_ns == 0
+
+
+def test_a_comm_op_with_a_null_duration_gets_the_nominal_cost() -> None:
+    nodes, edges = _frames([(0, 1, "comm_coll", 0, 4096)], [])
+    nodes = nodes.with_columns(pl.lit(None, pl.Float64).alias("duration_ns"))
+    with pytest.warns(RuntimeWarning, match="duration_ns"):
+        stats = dag.solve_distributed_dag(nodes, edges)
+    assert stats.critical_path_ns == pytest.approx(
+        _NOMINAL_COLLECTIVE_NS + 4096 * 0.02
+    )
+
+
+@pytest.mark.parametrize("weight", [float("nan"), float("inf")])
+def test_solve_dag_rejects_weights_that_are_not_finite(weight: float) -> None:
+    with pytest.raises(ValueError, match="finite"):
+        _dag.solve_dag(
+            np.array([1.0, weight]),
+            np.zeros(2, dtype=np.uint8),
+            np.ones(2, dtype=np.uint8),
+            np.zeros(2, dtype=np.int64),
+            np.array([0], dtype=np.uint32),
+            np.array([1], dtype=np.uint32),
+        )
+
+
+def test_solve_dag_follows_negative_weights() -> None:
+    solved = _dag.solve_dag(
+        np.array([-5.0, 3.0]),
+        np.zeros(2, dtype=np.uint8),
+        np.ones(2, dtype=np.uint8),
+        np.zeros(2, dtype=np.int64),
+        np.array([0], dtype=np.uint32),
+        np.array([1], dtype=np.uint32),
+    )
+    assert (solved["depth"], solved["makespan"]) == (2, -2.0)
+    assert solved["critical_compute"] == -2.0
 
 
 def test_a_graph_without_a_cycle_does_not_warn() -> None:

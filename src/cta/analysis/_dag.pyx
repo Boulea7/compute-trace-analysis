@@ -1,6 +1,7 @@
 # cython: language_level=3, boundscheck=False, wraparound=False, cdivision=True, initializedcheck=False
 """Execution-graph edge indexing and critical-path DAG solver."""
 
+from libc.math cimport isfinite
 from libc.stdint cimport int32_t, int64_t, uint8_t, uint32_t, uint64_t
 from libc.stdlib cimport calloc, free, malloc, qsort, realloc
 from libc.string cimport memcpy, memset
@@ -613,6 +614,10 @@ def solve_dag(
         }
     if <uint64_t>n > 0xFFFFFFFFULL:
         raise ValueError("too many vertices")
+    cdef Py_ssize_t i
+    for i in range(n):
+        if not isfinite(weights[i]):
+            raise ValueError("weights must be finite")
 
     cdef uint64_t* row_ptr = <uint64_t*>calloc(<size_t>(n + 1), sizeof(uint64_t))
     cdef uint64_t* cursor = <uint64_t*>malloc(<size_t>n * sizeof(uint64_t))
@@ -663,7 +668,7 @@ def solve_dag(
         free(flags)
         raise MemoryError()
 
-    cdef Py_ssize_t i, u_idx, head, order_len = 0, sink = 0, tail, top
+    cdef Py_ssize_t u_idx, head, order_len = 0, sink = 0, tail, top
     cdef uint32_t u, v
     cdef uint64_t e, write = 0, row_begin = 0, row_end, row_len, kept, j, num_edges = 0
     cdef uint64_t unordered = 0, zero_slack = 0
@@ -780,7 +785,7 @@ def solve_dag(
                             hops[v] = u_hops + 1
                         later = u_finish > earliest_start[v]
                         tied = u_finish == earliest_start[v]
-                        if later or (
+                        if parent[v] == -1 or later or (
                             tied
                             and (
                                 u_depth + 1 > depth[v]

@@ -115,9 +115,7 @@ def prepare_dag(nodes: pl.DataFrame, edges: pl.DataFrame) -> DagGraph:
     is_p2p = (
         op_class.is_in(["comm_send", "comm_recv"]).fill_null(False).to_numpy()
     )
-    duration_ns = (
-        indexed["duration_ns"].to_numpy().astype(np.float64, copy=False)
-    )
+    duration_ns = indexed["duration_ns"].cast(pl.Float64).to_numpy()
     size_bytes = indexed["size_bytes"].to_numpy().astype(np.int64, copy=False)
     return DagGraph(
         num_nodes=num_nodes,
@@ -147,6 +145,9 @@ def solve_distributed_dag(nodes: pl.DataFrame, edges: pl.DataFrame) -> DagStats:
     results are approximate: the nodes on or behind the cycle are ordered
     by a depth-first search in row order, and each edge that points back to
     an earlier node in that order is left out.
+
+    A null, negative or non-finite duration gives a ``RuntimeWarning``;
+    such a node weighs nothing, or the nominal cost if it is a comm op.
 
     Args:
         nodes: One row per op, with columns ``rank``, ``node_id``,
@@ -371,8 +372,10 @@ def _node_weights_ns(
 ) -> np.ndarray:
     """Returns node weights: the recorded duration, or a nominal comm cost.
 
-    Comm ops without a positive recorded duration get the nominal wire cost;
-    for a send or recv it is halved, since each end carries half of it.
+    Comm ops without a positive, finite recorded duration get the nominal
+    wire cost; for a send or recv it is halved, since each end carries half
+    of it. Other ops with a negative or non-finite duration weigh nothing.
+    Either kind of bad duration (null reads as NaN) gives a warning.
 
     Args:
         duration_ns: Recorded duration of each node.
@@ -384,6 +387,16 @@ def _node_weights_ns(
         The weight of each node.
     """
     weights_ns = duration_ns.copy()
+    is_invalid = ~np.isfinite(weights_ns) | (weights_ns < 0.0)
+    if np.any(is_invalid):
+        warnings.warn(
+            f"{np.count_nonzero(is_invalid)} of {len(weights_ns)} nodes have "
+            "a null, negative or non-finite duration_ns; "
+            "critical-path results are approximate.",
+            RuntimeWarning,
+            stacklevel=4,
+        )
+        weights_ns[is_invalid] = 0.0
     is_unrecorded_comm = is_comm & (weights_ns <= 0.0)
     if np.any(is_unrecorded_comm):
         is_unrecorded_p2p = is_p2p & is_unrecorded_comm
