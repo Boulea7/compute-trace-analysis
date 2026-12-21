@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- TensorRT imports now skip queries missing either compute timestamp, keep zero layer timings, and fall back to the next available timing or precision field when an export contains nulls. The timing and engine adapters are now v1.1 and the profile adapter v1.2 so cached tables are rebuilt (#47).
+
 - The overlap report now includes GPU kernels that finish after the CPU step that launched them. Before, a busy GPU could appear completely idle when its work started after the last selected step ended (#34).
 
 - Network wait skew now matches collective calls across devices even when they share a rank. When the group size is missing, bus bandwidth counts distinct (rank, device) pairs seen in collectives within each API and group. This assumes every observed endpoint participates. Without group identifiers, separate replica groups can inflate bandwidth and mix unrelated calls in wait skew. Before, an eight-device allreduce on one rank used a factor of 1 instead of 1.75 and reported no wait skew (#19).

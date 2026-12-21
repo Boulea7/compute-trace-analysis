@@ -7,14 +7,17 @@ multi-core boards and boards without a temperature sensor.
 
 from __future__ import annotations
 
+import json
 import pathlib
 from typing import Any
 
+import polars as pl
 import pytest
 
 import cta
 from cta import models
 from cta.adapters.jtop import reader as jtop_reader
+from cta.adapters.trtexec import reader as trt_reader
 from tests._fixtures import jtop
 from tests._fixtures import trtexec
 
@@ -91,6 +94,65 @@ def test_trtexec_timing_and_layer_fusion(tmp_path: pathlib.Path) -> None:
     low_precision_pct = fusion["low_precision_layer_pct"]
     assert low_precision_pct["baseline"] == pytest.approx(0.0)
     assert low_precision_pct["candidate"] == pytest.approx(100.0)
+
+
+def test_trtexec_skips_null_compute_bounds(tmp_path: pathlib.Path) -> None:
+    path = tmp_path / "times.json"
+    path.write_text(
+        json.dumps(
+            [
+                {"startComputeMs": None, "endComputeMs": 1},
+                {"startComputeMs": 1, "endComputeMs": None},
+                {"startComputeMs": 0.0, "endComputeMs": 2},
+            ]
+        )
+    )
+    info = cta.inspect_trace(path, cache_dir=tmp_path / "cache")
+    tables = info["formats"]["trtexec_timing"]["tables"]
+    assert tables["steps"]["rows"] == tables["kernels"]["rows"] == 1
+
+
+def test_trtexec_profile_preserves_zero_timings(tmp_path: pathlib.Path) -> None:
+    path = tmp_path / "profile.json"
+    path.write_text(
+        json.dumps(
+            [
+                {"name": "a", "averageMs": None, "timeMs": 3, "medianMs": 0.0},
+                {"name": "b", "averageMs": 0.0, "timeMs": 4, "medianMs": None},
+                {"name": "c", "averageMs": 5, "medianMs": None},
+                {"name": "d", "averageMs": 4, "medianMs": ""},
+            ]
+        )
+    )
+    adapter = trt_reader.TrtLayerProfileAdapter()
+    artifact = models.TraceArtifact(adapter.format_name, (path,))
+    tables = adapter.ingest(artifact, tmp_path / "tables")
+    profile = pl.read_parquet(tables["trt_profile"])
+    assert profile.select("avg_ms", "median_ms").rows() == [
+        (3.0, 0.0),
+        (0.0, 0.0),
+        (5.0, 5.0),
+        (4.0, 4.0),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("layer", "expected"),
+    [
+        ({"Precision": None, "ParameterType": "HALF"}, "FP16"),
+        ({"ParameterType": None, "Inputs": [{"Datatype": "FP8"}]}, "FP8"),
+        ({"Inputs": [{"Format/Datatype": None, "Datatype": "INT8"}]}, "INT8"),
+        (
+            {"Inputs": [{"Datatype": None}], "Outputs": [{"Datatype": "BF16"}]},
+            "BF16",
+        ),
+        ({"Precision": None, "ParameterType": None}, "UNKNOWN"),
+    ],
+)
+def test_trtexec_null_precision_falls_back(
+    layer: dict[str, Any], expected: str
+) -> None:
+    assert trt_reader._extract_trt_precision(layer) == expected
 
 
 def test_jtop_multicore_nano_fallback_and_bundle_joules_per_query(
