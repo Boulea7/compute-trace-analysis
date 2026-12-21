@@ -359,9 +359,13 @@ def _trace_format_tables(
         key = f"{trace_format}.{source}"
         if key not in table_paths:
             continue
-        _, calls = step_slicing.slice_steps_and_kernels(
-            steps_raw, pl.read_parquet(table_paths[key]), config
-        )
+        raw_calls = pl.read_parquet(table_paths[key])
+        if source == "network_ops":
+            calls = step_slicing.slice_network_ops(steps_raw, raw_calls, config)
+        else:
+            _, calls = step_slicing.slice_steps_and_kernels(
+                steps_raw, raw_calls, config
+            )
         if calls.height:
             calls = calls.join(step_index, on=["rank", "step"], how="left")
             yield source, _with_times(calls, origins)

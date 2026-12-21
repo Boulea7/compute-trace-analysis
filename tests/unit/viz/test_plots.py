@@ -12,6 +12,7 @@ from typer import testing
 
 import cta
 from cta import models
+from cta import table_schemas
 from cta.cli import app as cli_app
 from cta.viz import context
 from cta.viz import ir
@@ -272,6 +273,94 @@ def test_network_matrix_plot_with_mpi_peers(tmp_path: pathlib.Path) -> None:
     out_path = tmp_path / "network_matrix.svg"
     plots.render_chart(chart, resolved, out_path)
     assert out_path.exists()
+
+
+def _network_ctx(
+    tmp_path: pathlib.Path,
+    trials_by_label: dict[str, list[list[dict[str, object]]]],
+    config: models.AnalysisConfig | None = None,
+) -> context.DataContext:
+    steps_path = tmp_path / "steps.parquet"
+    pl.DataFrame(
+        {
+            "step": [0, 0],
+            "start_ns": [0, 0],
+            "end_ns": [10_000, 10_000],
+            "duration_ns": [10_000, 10_000],
+            "rank": [0, 1],
+        },
+        schema=table_schemas.STEPS,
+    ).write_parquet(steps_path)
+    defaults = {
+        "rank": 0,
+        "device": -1,
+        "stream": 0,
+        "step": 0,
+        "api": "mpi",
+        "op": "send",
+        "algo": "",
+        "proto": "",
+        "dtype": "",
+        "group": "",
+        "group_size": 2,
+        "peer": 1,
+        "bytes": 1_000_000,
+        "posted": False,
+        "launch_ns": 0,
+        "start_ns": 0,
+        "end_ns": 1000,
+        "duration_ns": 1000,
+    }
+    groups = []
+    sources: dict[str, list[dict[str, pathlib.Path]]] = {}
+    for label, trials in trials_by_label.items():
+        groups.append(models.TrialGroup(group_id=label, label=label, trials=()))
+        sources[label] = []
+        for i, calls in enumerate(trials):
+            path = tmp_path / f"{label}_{i}.parquet"
+            pl.DataFrame(
+                [{**defaults, **call} for call in calls],
+                schema=table_schemas.NETWORK_OPS,
+            ).write_parquet(path)
+            sources[label].append(
+                {"nsys.steps": steps_path, "nsys.network_ops": path}
+            )
+    report = models.Report(
+        mode="pair",
+        groups=tuple(groups),
+        aspects={},
+        sources=sources,
+        config=config,
+    )
+    return context.DataContext(report)
+
+
+def test_network_matrix_is_per_trial_and_keeps_host_calls_under_devices(
+    tmp_path: pathlib.Path,
+) -> None:
+    calls: list[dict[str, object]] = [{}, {"rank": 1, "peer": 0}]
+    ctx = _network_ctx(
+        tmp_path,
+        {"one": [calls], "three": [calls] * 3},
+        models.AnalysisConfig(devices=(0,)),
+    )
+    chart, _ = plots.build_chart(ctx, "network_matrix")
+    grids = [panel.traces[0].z for panel in chart.panels]
+    assert grids == [[[0.0, 1.0], [1.0, 0.0]]] * 2
+
+
+def test_network_bandwidth_ranks_keys_by_time_per_trial(
+    tmp_path: pathlib.Path,
+) -> None:
+    small: list[dict[str, object]] = [
+        {"op": "allreduce", "bytes": 100, "duration_ns": 2000}
+    ]
+    large: list[dict[str, object]] = [
+        {"op": "broadcast", "bytes": 4 << 20, "duration_ns": 3000}
+    ]
+    ctx = _network_ctx(tmp_path, {"many": [small] * 3, "few": [large]})
+    chart, _ = plots.build_chart(ctx, "network_bandwidth", {"top_k": 1})
+    assert chart.panels[0].traces[0].x == ["broadcast|1-16MB"]
 
 
 def test_inapplicable_plot_raises_not_applicable(

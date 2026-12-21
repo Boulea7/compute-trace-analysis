@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import dataclasses
 import pathlib
 
 import polars as pl
@@ -113,30 +112,20 @@ class NetworkAspect(plugins.Aspect):
 def _read_ops(
     table_paths: dict[str, pathlib.Path], config: models.AnalysisConfig
 ) -> pl.DataFrame:
-    """Reads one trial's network calls, restricted like the other aspects.
-
-    The device filter keeps host calls (device -1) of the selected ranks.
-    """
+    """Reads one trial's network calls, restricted like the other aspects."""
     for trace_format in step_slicing.TIMELINE_FORMATS:
         key = f"{trace_format}.network_ops"
         if key not in table_paths:
             continue
-        ops = cache.read_table(table_paths[key])
         steps_key = f"{trace_format}.steps"
-        if steps_key in table_paths:
-            _, ops = step_slicing.slice_steps_and_kernels(
-                cache.read_table(table_paths[steps_key]),
-                ops,
-                dataclasses.replace(config, devices=None),
-            )
-        if config.ranks is not None:
-            ops = ops.filter(pl.col("rank").is_in(list(config.ranks)))
-        if config.devices is not None:
-            ops = ops.filter(
-                pl.col("device").is_in(list(config.devices))
-                | (pl.col("device") == -1)
-            )
-        return ops
+        steps = (
+            cache.read_table(table_paths[steps_key])
+            if steps_key in table_paths
+            else None
+        )
+        return step_slicing.slice_network_ops(
+            steps, cache.read_table(table_paths[key]), config
+        )
     return pl.DataFrame(schema=table_schemas.NETWORK_OPS)
 
 
