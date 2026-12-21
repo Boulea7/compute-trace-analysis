@@ -10,6 +10,7 @@ import pytest
 import cta
 from cta.profiling import bundle as bundle_mod
 from cta.profiling import recorder as recorder_mod
+from cta.profiling.profilers import perf
 
 REAL_CPU_DIR = (
     pathlib.Path(__file__).resolve().parents[2] / "data_real" / "i" / "cprofile"
@@ -36,12 +37,20 @@ def _make_cpu_bundle(
             module=module,
             rank=rank,
         )
+    return _write_cpu_table(
+        tmp_path, name, rec.to_tables()["cpu_functions"], "cprofile"
+    )
+
+
+def _write_cpu_table(
+    tmp_path: pathlib.Path, name: str, table: pl.DataFrame, profiler: str
+) -> pathlib.Path:
     out_dir = tmp_path / name
     bundle_mod.write_canonical_bundle(
         out_dir,
-        rec.to_tables(),
+        {"cpu_functions": table},
         label=name,
-        profiler="cprofile",
+        profiler=profiler,
         sidecar=None,
         command=None,
         duration_s=0.1,
@@ -132,7 +141,7 @@ def test_cpu_means_include_ranks_missing_a_function(
         [
             ("foo", "a", calls, 10_000_000, 20_000_000, samples, 2),
             ("foo", "b", calls, 20_000_000, 30_000_000, samples, 2),
-            ("foo", "a", calls, 30_000_000, 40_000_000, samples, 7),
+            ("foo", "a", 2 * calls, 30_000_000, 40_000_000, 2 * samples, 7),
             ("bar", "a", calls, 20_000_000, 20_000_000, samples, 7),
         ],
     )
@@ -142,19 +151,19 @@ def test_cpu_means_include_ranks_missing_a_function(
         for row in report.to_polars("cpu").iter_rows(named=True)
     }
     assert values["total_cpu_ms"] == 40
-    assert values[f"total_{count}"] == 2
-    assert values["top1_share_pct"] == 75
+    assert values[f"total_{count}"] == 2.5
+    assert values["top1_share_pct"] == 50
     assert values["top5_share_pct"] == 100
-    funcs = report.to_polars("cpu", table="by_function").sort("name")
-    assert funcs["run"].to_list() == [10, 30]
-    assert funcs["run_count"].to_list() == [0.5, 1.5]
-    cum = report.to_polars("cpu", table="by_cum_time").sort("name")
-    assert cum["run"].to_list() == [10, 45]
+    funcs = report.to_polars("cpu", table="by_function").sort("name", "module")
+    assert funcs["run"].to_list() == [10, 20, 10]
+    assert funcs["run_count"].to_list() == [0.5, 1.5, 0.5]
+    cum = report.to_polars("cpu", table="by_cum_time").sort("name", "module")
+    assert cum["run"].to_list() == [10, 30, 15]
     modules = report.to_polars("cpu", table="by_module").sort("module")
     assert modules["run"].to_list() == [30, 10]
 
 
-def test_cpu_unranked_table_sums_same_name_across_modules(
+def test_cpu_unranked_table_keeps_same_name_in_separate_modules(
     tmp_path: pathlib.Path,
 ) -> None:
     directory = _make_cpu_bundle(
@@ -168,8 +177,11 @@ def test_cpu_unranked_table_sums_same_name_across_modules(
     path = directory / "tables" / "cpu_functions.parquet"
     pl.read_parquet(path).drop("rank").write_parquet(path)
     report = cta.analyze(directory, cache_dir=tmp_path / ".cache")
-    assert report.to_polars("cpu", table="by_function")["run"].item() == 30
-    assert report.to_polars("cpu", table="by_cum_time")["run"].item() == 40
+    for key, expected in [("by_function", [10, 20]), ("by_cum_time", [15, 25])]:
+        rows = report.to_polars("cpu", table=key).sort("module")
+        assert rows["name"].to_list() == ["foo", "foo"]
+        assert rows["module"].to_list() == ["a", "b"]
+        assert rows["run"].to_list() == expected
 
 
 def test_cpu_widens_narrow_columns_before_summing(
@@ -227,3 +239,89 @@ def test_cpu_total_is_the_mean_over_real_ranks(
     assert values["total_cpu_ms"] == pytest.approx(sum(per_rank_ms) / 4)
     assert values["unique_functions"] == pl.concat(tables)["name"].n_unique()
     assert summary([2])["total_cpu_ms"] == pytest.approx(per_rank_ms[2])
+
+
+def test_cpu_keeps_nested_perf_symbols_in_separate_modules(
+    tmp_path: pathlib.Path,
+) -> None:
+    text = "".join(
+        f"python 100 {i}.000001: 1000000 cpu-clock:\n"
+        "\t7f0001 [unknown] (/a.so)\n"
+        "\t7f0002 [unknown] (/b.so)\n"
+        "\t7f0003 [unknown] (/c.so)\n\n"
+        for i in range(10)
+    )
+    directory = _write_cpu_table(
+        tmp_path, "run", perf.parse_perf_script(text, freq_hz=1000), "perf"
+    )
+    report = cta.analyze(directory, cache_dir=tmp_path / ".cache")
+    summary = report.to_polars("cpu")
+    assert (
+        summary.filter(pl.col("metric") == "total_cpu_ms")["run"].item() == 10
+    )
+    cumulative = report.to_polars("cpu", table="by_cum_time")
+    assert cumulative["run"].to_list() == [10, 10, 10]
+    assert cumulative["module"].n_unique() == 3
+
+
+def test_cpu_identical_ranks_have_unit_speedup(tmp_path: pathlib.Path) -> None:
+    def run(ranks: int) -> pathlib.Path:
+        return _make_cpu_bundle(
+            tmp_path,
+            f"ranks{ranks}",
+            [
+                ("foo", "a", 3, 60_000_000, 100_000_000, 0, r)
+                for r in range(ranks)
+            ],
+        )
+
+    report = cta.compare(run(1), run(4), cache_dir=tmp_path / ".cache")
+    calls = report.to_polars("cpu").filter(pl.col("metric") == "total_calls")
+    assert calls["speedup"].item() == 1
+    funcs = report.to_polars("cpu", table="by_function")
+    assert funcs["speedup"].item() == 1
+
+
+def test_cpu_real_resnet_keeps_package_imports_separate(
+    tmp_path: pathlib.Path,
+) -> None:
+    run = REAL_CPU_DIR / "resnet"
+    if not all(
+        (run / f"ranks{n}" / f"rank{rank}" / "cta_profile.json").exists()
+        for n in (1, 4)
+        for rank in range(n)
+    ):
+        pytest.skip(
+            "real captures not fetched (python scripts/fetch_real_traces.py i)"
+        )
+    report = cta.compare(
+        run / "ranks1",
+        run / "ranks4",
+        labels=["one", "four"],
+        aspects=["cpu"],
+        cache_dir=tmp_path / ".cache",
+    )
+    summary = report.to_polars("cpu")
+    calls = summary.filter(pl.col("metric") == "total_calls")
+    assert calls["speedup"].item() == pytest.approx(1, rel=0.05)
+    total = summary.filter(pl.col("metric") == "total_cpu_ms")[
+        "candidate"
+    ].item()
+    imports = report.to_polars("cpu", table="by_cum_time").filter(
+        pl.col("name") == "__init__.py:1:<module>"
+    )
+    assert 0 < imports.select(pl.col("four").max()).item() < total
+    assert imports.height > 1
+
+
+def test_cpu_counts_stay_float_when_rank_filter_empties_a_group(
+    tmp_path: pathlib.Path,
+) -> None:
+    left = _make_cpu_bundle(tmp_path, "left", [("f", "a", 1, 10, 10, 0, 2)])
+    right = _make_cpu_bundle(tmp_path, "right", [("f", "b", 1, 10, 10, 0, 7)])
+    report = cta.compare(
+        left, right, ranks=[2], labels=["a", "b"], cache_dir=tmp_path / ".cache"
+    )
+    rows = report.to_polars("cpu", table="by_function")
+    assert rows["b_count"].dtype == pl.Float64
+    assert rows["b_count"].item() == 0.0

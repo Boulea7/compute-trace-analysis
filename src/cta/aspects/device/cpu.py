@@ -33,21 +33,19 @@ def _read_cpu_table(
 
 
 def _mean_over_trials(
-    frames: list[pl.DataFrame],
-    key: str,
-    value_column: str,
-    count_column: str | None = None,
+    frames: list[pl.DataFrame], key: str, *values: str
 ) -> pl.DataFrame:
-    """Averages per-trial entity frames by ``key``."""
+    """Averages each entity over the trials that recorded it."""
     if not frames:
-        cols: dict[str, list[object]] = {key: [], value_column: []}
-        if count_column is not None:
-            cols[count_column] = []
-        return pl.DataFrame(cols)
-    aggs = [pl.col(value_column).mean()]
-    if count_column is not None:
-        aggs.append(pl.col(count_column).mean().round(0).cast(pl.Int64))
-    return pl.concat(frames).group_by(key).agg(aggs)
+        key_type = (
+            pl.Struct({"name": pl.String, "module": pl.String})
+            if key == "name"
+            else pl.String()
+        )
+        return pl.DataFrame(
+            schema={key: key_type, **dict.fromkeys(values, pl.Float64)}
+        )
+    return pl.concat(frames).group_by(key).agg(pl.col(*values).mean())
 
 
 @plugins.register_aspect(
@@ -90,7 +88,6 @@ class CpuAspect(plugins.Aspect):
         labels = [group.label for group in groups]
         trials: list[dict[str, list[float]]] = []
         func_totals: list[pl.DataFrame] = []
-        cum_totals: list[pl.DataFrame] = []
         module_totals: list[pl.DataFrame] = []
         any_calls = False
         any_samples = False
@@ -105,7 +102,6 @@ class CpuAspect(plugins.Aspect):
                 "top5_share_pct": [],
             }
             trial_funcs: list[pl.DataFrame] = []
-            trial_cums: list[pl.DataFrame] = []
             trial_modules: list[pl.DataFrame] = []
 
             for table_paths in tables[group.group_id]:
@@ -135,17 +131,22 @@ class CpuAspect(plugins.Aspect):
                 self_ms = (pl.col("self_ns").sum() / rank_ns_per_ms).alias(
                     "self_ms"
                 )
-                by_name = df.group_by("name").agg(
+                # Use the producer's full identity as one comparison key.
+                by_func = df.group_by(
+                    pl.struct("name", "module").alias("name")
+                ).agg(
                     self_ms,
                     (pl.col("cum_ns").sum() / rank_ns_per_ms).alias("cum_ms"),
                     pl.col("calls").sum() / ranks,
                     pl.col("samples").sum() / ranks,
                 )
-                metric_values["unique_functions"].append(float(by_name.height))
+                metric_values["unique_functions"].append(
+                    float(df["name"].n_unique())
+                )
 
                 if total_cpu_ms > 0:
                     sorted_self = (
-                        by_name["self_ms"]
+                        by_func["self_ms"]
                         .sort(descending=True)
                         .to_numpy()
                         .astype(np.float64)
@@ -157,10 +158,7 @@ class CpuAspect(plugins.Aspect):
                         float(sorted_self[:5].sum() / total_cpu_ms * 100.0)
                     )
 
-                trial_funcs.append(
-                    by_name.select("name", "self_ms", "calls", "samples")
-                )
-                trial_cums.append(by_name.select("name", "cum_ms"))
+                trial_funcs.append(by_func)
                 by_mod = (
                     df.with_columns(
                         pl.when(pl.col("module") == "")
@@ -174,23 +172,11 @@ class CpuAspect(plugins.Aspect):
                 trial_modules.append(by_mod)
 
             trials.append(metric_values)
-            if trial_funcs:
-                func_totals.append(
-                    pl.concat(trial_funcs)
-                    .group_by("name")
-                    .agg(
-                        pl.col("self_ms").mean(),
-                        pl.col("calls").mean(),
-                        pl.col("samples").mean(),
-                    )
+            func_totals.append(
+                _mean_over_trials(
+                    trial_funcs, "name", "self_ms", "cum_ms", "calls", "samples"
                 )
-            else:
-                func_totals.append(
-                    pl.DataFrame(
-                        {"name": [], "self_ms": [], "calls": [], "samples": []}
-                    )
-                )
-            cum_totals.append(_mean_over_trials(trial_cums, "name", "cum_ms"))
+            )
             module_totals.append(
                 _mean_over_trials(trial_modules, "module", "self_ms")
             )
@@ -221,14 +207,13 @@ class CpuAspect(plugins.Aspect):
                 key_column="name",
                 value_column="self_ms",
                 count_column=count_col,
-            )
-        if any(frame.height for frame in cum_totals):
+            ).unnest("name")
             details["by_cum_time"] = stats.compare_entity_tables(
                 labels,
-                cum_totals,
+                func_totals,
                 key_column="name",
                 value_column="cum_ms",
-            )
+            ).unnest("name")
         if any(frame.height for frame in module_totals):
             details["by_module"] = stats.compare_entity_tables(
                 labels,
