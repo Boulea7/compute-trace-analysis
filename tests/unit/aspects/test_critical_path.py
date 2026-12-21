@@ -5,6 +5,8 @@ from __future__ import annotations
 import pathlib
 import warnings
 
+import pytest
+
 import cta
 from tests._fixtures import chakra
 
@@ -75,3 +77,30 @@ def test_a_send_and_its_receive_count_their_bytes_once(
     )
     metrics = _metrics(trace, "critical_path", tmp_path)
     assert metrics["cp_comm_mb"] == 10
+
+
+def test_shares_are_of_the_whole_critical_path(tmp_path: pathlib.Path) -> None:
+    chakra.write_memory_bound_et(tmp_path / "run" / "trace.rank0.et")
+    report = cta.analyze(
+        tmp_path / "run", aspects=["critical_path"], cache_dir=tmp_path / "c"
+    )
+    shares = report.aspects["critical_path"].scalars[report.groups[0].label]
+    assert shares == pytest.approx(
+        {"share_Compute": 0.1, "share_Exposed-Comm": 0.3, "share_Other": 0.6}
+    )
+    assert report.diagnoses[0].candidate_regime == "Other-Dominated"
+    metrics = {
+        row["metric"]: row["median"]
+        for row in report.to_polars("critical_path").iter_rows(named=True)
+    }
+    assert metrics["critical_path_us"] == 1000
+    assert metrics["cp_other_us"] == 600
+
+
+def test_a_critical_path_of_zero_has_no_shares(tmp_path: pathlib.Path) -> None:
+    trace = tmp_path / "empty.goal"
+    trace.write_text("num_ranks 1\nrank 0 {\n}\n", encoding="utf-8")
+    report = cta.analyze(
+        trace, aspects=["critical_path"], cache_dir=tmp_path / "c"
+    )
+    assert report.aspects["critical_path"].scalars == {}

@@ -230,6 +230,31 @@ def write_run(
     return paths
 
 
+def write_memory_bound_et(path: pathlib.Path) -> pathlib.Path:
+    """Writes one rank: 100 us compute, a 600 us load, a 300 us all-reduce."""
+    return write_et(
+        path,
+        [
+            NodeSpec(id=0, name="mm", type=COMP_NODE, duration_micros=100),
+            NodeSpec(
+                id=1,
+                name="load",
+                type=MEM_LOAD_NODE,
+                duration_micros=600,
+                data_deps=(0,),
+            ),
+            NodeSpec(
+                id=2,
+                name="all_reduce",
+                type=COMM_COLL_NODE,
+                duration_micros=300,
+                data_deps=(1,),
+                attr=(make_attr("comm_size", int64_val=1000),),
+            ),
+        ],
+    )
+
+
 def write_host_trace(
     path: pathlib.Path,
     *,
