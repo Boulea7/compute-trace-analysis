@@ -112,7 +112,9 @@ Before pushing, run the same checks as CI:
 ./ci-local.sh --install-hook   # run it automatically before every git push
 ```
 
-Some tests read real profiler captures (Nsight Compute, Kineto, JAX) that are too large for git. They are kept in the Hugging Face dataset [cabhinaba/compute-trace-analysis-traces](https://huggingface.co/datasets/cabhinaba/compute-trace-analysis-traces). `python scripts/fetch_real_traces.py` downloads them into `tests/data_real/` (about 220 MB) and checks each file against the SHA-256 in `tests/real_traces.json`; `ci-local.sh` and CI run it before the tests. Without them those tests are skipped.
+Some tests read real profiler captures (Nsight Compute, Nsight Systems, Kineto, JAX, cProfile) that are too large for git. They are kept in the Hugging Face dataset [cabhinaba/compute-trace-analysis-traces](https://huggingface.co/datasets/cabhinaba/compute-trace-analysis-traces). `python scripts/fetch_real_traces.py` downloads them into `tests/data_real/` (about 300 MB) and checks each file against the SHA-256 in `tests/real_traces.json`; `ci-local.sh` and CI run it before the tests. Without them those tests are skipped.
+
+Some of these files are read by parsers that trust their input. The cProfile captures go through `pstats`, which loads them with `marshal`, and Python's documentation says not to unmarshal data from an untrusted source. The `.ncu-rep` reports are opened by NVIDIA's native `ncu_report` library. The hash check means every downloaded file is the one the manifest names, so with the manifest on `main` you trust the same people whose code you are running. A branch that changes `tests/real_traces.json` can point the download at other files, though. Read that diff before you fetch on such a branch, or fetch and run the tests in a throwaway container or VM that holds no credentials.
 
 Add a test for a change in behaviour and a line under "Unreleased" in `CHANGELOG.md`. Cython extensions under `src/cta/` are compiled by `pip install`; rebuild with `pip install -e .` after changing `.pyx` files.
 
