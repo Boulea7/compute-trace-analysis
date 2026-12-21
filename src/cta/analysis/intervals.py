@@ -438,6 +438,12 @@ def assign_ranges(
     Returns:
         The global range id per activity, or -1 when no range contains it.
     """
+    # Empty threads cannot enclose an activity or participate in the fallback.
+    threads = {
+        thread_id: thread
+        for thread_id, thread in threads.items()
+        if thread.starts.size
+    }
     range_ids = np.full(len(gpu_ns), -1, dtype=np.int64)
     launch_ns = _integer_launches(launch_ns)
     known = launch_ns != -1
