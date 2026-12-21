@@ -83,7 +83,8 @@ def prepare_dag(nodes: pl.DataFrame, edges: pl.DataFrame) -> DagGraph:
     links that pair the k-th send with the k-th receive of each
     (src_rank, dst_rank, message_tag) channel. Comm ops without a recorded
     duration are weighted with a nominal 400GbE LogGP cost; a send/recv pair
-    splits that cost between its two ends.
+    splits that cost between its two ends. A null, negative or non-finite
+    duration gives a ``RuntimeWarning``.
 
     Args:
         nodes: One row per op; see ``solve_distributed_dag``.
@@ -93,10 +94,19 @@ def prepare_dag(nodes: pl.DataFrame, edges: pl.DataFrame) -> DagGraph:
     Returns:
         The graph; empty for a table without nodes.
     """
+    graph, bad_durations = _prepare_dag(nodes, edges)
+    _warn_bad_durations(bad_durations, graph.num_nodes)
+    return graph
+
+
+def _prepare_dag(
+    nodes: pl.DataFrame, edges: pl.DataFrame
+) -> tuple[DagGraph, int]:
+    """Returns ``prepare_dag``'s graph and the count of bad durations."""
     num_nodes = nodes.height
     if num_nodes == 0:
         empty = np.empty(0)
-        return DagGraph(
+        empty_graph = DagGraph(
             0,
             empty.astype(np.float64),
             empty.astype(np.bool_),
@@ -105,6 +115,7 @@ def prepare_dag(nodes: pl.DataFrame, edges: pl.DataFrame) -> DagGraph:
             empty.astype(np.uint32),
             empty.astype(np.uint32),
         )
+        return empty_graph, 0
     # Contiguous global vertex ids 0..N-1 across all ranks.
     indexed = nodes.with_row_index("vid")
     edge_src, edge_dst = _global_edges(indexed, edges)
@@ -122,7 +133,7 @@ def prepare_dag(nodes: pl.DataFrame, edges: pl.DataFrame) -> DagGraph:
         .to_numpy()
         .astype(np.int64, copy=False)
     )
-    return DagGraph(
+    graph = DagGraph(
         num_nodes=num_nodes,
         weights_ns=_node_weights_ns(duration_ns, is_comm, is_p2p, size_bytes),
         is_comm=np.ascontiguousarray(is_comm),
@@ -131,6 +142,18 @@ def prepare_dag(nodes: pl.DataFrame, edges: pl.DataFrame) -> DagGraph:
         edge_src=np.ascontiguousarray(edge_src, dtype=np.uint32),
         edge_dst=np.ascontiguousarray(edge_dst, dtype=np.uint32),
     )
+    return graph, int(np.count_nonzero(_is_bad_duration(duration_ns)))
+
+
+def _warn_bad_durations(count: int, num_nodes: int) -> None:
+    """Warns, at the caller of the public function, about bad durations."""
+    if count:
+        warnings.warn(
+            f"{count} of {num_nodes} nodes have a null, negative or "
+            "non-finite duration_ns; critical-path results are approximate.",
+            RuntimeWarning,
+            stacklevel=3,
+        )
 
 
 def solve_distributed_dag(nodes: pl.DataFrame, edges: pl.DataFrame) -> DagStats:
@@ -170,7 +193,8 @@ def solve_distributed_dag(nodes: pl.DataFrame, edges: pl.DataFrame) -> DagStats:
     Raises:
         ValueError: If a node has a null ``rank`` or ``node_id``.
     """
-    graph = prepare_dag(nodes, edges)
+    graph, bad_durations = _prepare_dag(nodes, edges)
+    _warn_bad_durations(bad_durations, graph.num_nodes)
     num_nodes = graph.num_nodes
     if num_nodes == 0:
         return DagStats(0, 0, 0, 0.0, 0.0, 0.0, 0, 0.0, 0.0)
@@ -395,8 +419,8 @@ def _node_weights_ns(
 
     Comm ops without a positive, finite recorded duration get the nominal
     wire cost; for a send or recv it is halved, since each end carries half
-    of it. Other ops with a negative or non-finite duration weigh nothing.
-    Either kind of bad duration (null reads as NaN) gives a warning.
+    of it. Other ops with a negative or non-finite duration (a null reads
+    as NaN) weigh nothing.
 
     Args:
         duration_ns: Recorded duration of each node.
@@ -408,16 +432,7 @@ def _node_weights_ns(
         The weight of each node.
     """
     weights_ns = duration_ns.copy()
-    is_invalid = ~np.isfinite(weights_ns) | (weights_ns < 0.0)
-    if np.any(is_invalid):
-        warnings.warn(
-            f"{np.count_nonzero(is_invalid)} of {len(weights_ns)} nodes have "
-            "a null, negative or non-finite duration_ns; "
-            "critical-path results are approximate.",
-            RuntimeWarning,
-            stacklevel=4,
-        )
-        weights_ns[is_invalid] = 0.0
+    weights_ns[_is_bad_duration(weights_ns)] = 0.0
     is_unrecorded_comm = is_comm & (weights_ns <= 0.0)
     if np.any(is_unrecorded_comm):
         is_unrecorded_p2p = is_p2p & is_unrecorded_comm
@@ -429,3 +444,8 @@ def _node_weights_ns(
             size_bytes[is_collective]
         )
     return weights_ns
+
+
+def _is_bad_duration(duration_ns: np.ndarray) -> np.ndarray:
+    """Returns which durations are negative or not finite."""
+    return ~np.isfinite(duration_ns) | (duration_ns < 0.0)

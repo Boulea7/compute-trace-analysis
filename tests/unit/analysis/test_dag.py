@@ -234,6 +234,15 @@ def test_a_bad_compute_duration_warns_and_weighs_nothing(
     assert stats.mean_slack_ns == 0
 
 
+def test_the_duration_warning_points_at_the_caller() -> None:
+    nodes, edges = _frames([(0, 1, "compute", -1, 0)], [])
+    with pytest.warns(RuntimeWarning, match="duration_ns") as solved:
+        dag.solve_distributed_dag(nodes, edges)
+    with pytest.warns(RuntimeWarning, match="duration_ns") as prepared:
+        dag.prepare_dag(nodes, edges)
+    assert solved[0].filename == prepared[0].filename == __file__
+
+
 def test_a_comm_op_with_a_null_duration_gets_the_nominal_cost() -> None:
     nodes, edges = _frames([(0, 1, "comm_coll", 0, 4096)], [])
     nodes = nodes.with_columns(pl.lit(None, pl.Float64).alias("duration_ns"))
