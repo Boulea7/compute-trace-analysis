@@ -180,6 +180,17 @@ def test_a_cycle_warns_and_still_gives_numbers(
     assert stats.critical_path_ns >= 10
 
 
+def test_depth_counts_nodes_on_the_longest_path_not_the_slowest() -> None:
+    ops = [
+        (0, node_id, "compute", 1000 if node_id == 4 else 1, 0)
+        for node_id in range(1, 8)
+    ]
+    edges = [(0, 1, 2), (0, 2, 3), (0, 3, 5), (0, 4, 5), (0, 5, 6), (0, 6, 7)]
+    stats = _solve(ops, edges)
+    assert stats.dag_depth == 6
+    assert stats.critical_path_ns == 1003
+
+
 def test_a_graph_without_a_cycle_does_not_warn() -> None:
     with warnings.catch_warnings():
         warnings.simplefilter("error")
@@ -263,7 +274,7 @@ RANDOM_CASES: dict[tuple[int, int, int, bool], tuple[float, ...]] = {
     (4, 400, 4, True): (
         400,
         1201,
-        18,
+        20,
         4657.0599999999995,
         150.0,
         4507.06,
@@ -285,7 +296,7 @@ RANDOM_CASES: dict[tuple[int, int, int, bool], tuple[float, ...]] = {
     (6, 3000, 8, True): (
         3000,
         8815,
-        25,
+        29,
         4800.86,
         390.0,
         4410.86,
@@ -296,7 +307,7 @@ RANDOM_CASES: dict[tuple[int, int, int, bool], tuple[float, ...]] = {
     (7, 3000, 8, False): (
         3000,
         8968,
-        25,
+        28,
         7457.5322150969,
         221.88194016908918,
         7235.650274927812,

@@ -28,8 +28,8 @@ class DagStats:
         num_nodes: Number of nodes (ops) across all ranks.
         num_edges: Number of distinct edges: intra-rank dependencies plus
             matched inter-rank send -> recv links.
-        dag_depth: Largest number of nodes on a longest (by time) path into
-            any node.
+        dag_depth: Number of nodes on the path with the most nodes,
+            whatever their durations.
         critical_path_ns: Length of the critical path (the makespan).
         cp_compute_ns: Compute time on the critical path.
         cp_exposed_comm_ns: Communication time on the critical path.

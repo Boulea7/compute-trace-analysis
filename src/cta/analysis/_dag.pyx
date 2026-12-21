@@ -620,6 +620,7 @@ def solve_dag(
     cdef double* earliest_finish = <double*>malloc(<size_t>n * sizeof(double))
     cdef double* latest_finish = <double*>malloc(<size_t>n * sizeof(double))
     cdef int32_t* depth = <int32_t*>malloc(<size_t>n * sizeof(int32_t))
+    cdef int32_t* hops = <int32_t*>malloc(<size_t>n * sizeof(int32_t))
     cdef int64_t* parent = <int64_t*>malloc(<size_t>n * sizeof(int64_t))
     cdef uint32_t* order = <uint32_t*>malloc(<size_t>n * sizeof(uint32_t))
     cdef uint8_t* flags = <uint8_t*>calloc(<size_t>n, sizeof(uint8_t))
@@ -633,6 +634,7 @@ def solve_dag(
         or earliest_finish == NULL
         or latest_finish == NULL
         or depth == NULL
+        or hops == NULL
         or parent == NULL
         or order == NULL
         or flags == NULL
@@ -645,6 +647,7 @@ def solve_dag(
         free(earliest_finish)
         free(latest_finish)
         free(depth)
+        free(hops)
         free(parent)
         free(order)
         free(flags)
@@ -654,7 +657,7 @@ def solve_dag(
     cdef uint32_t u, v
     cdef uint64_t e, write = 0, row_begin = 0, row_end, row_len, kept, j, num_edges = 0
     cdef uint64_t unordered = 0, zero_slack = 0
-    cdef int32_t u_depth, max_depth = 0
+    cdef int32_t u_depth, u_hops, max_depth = 0
     cdef double u_finish, makespan = 0.0, min_start, start_val, tol, slack
     cdef double slack_sum = 0.0, slack_comp = 0.0
     cdef double cp_compute = 0.0, cp_compute_comp = 0.0
@@ -706,6 +709,7 @@ def solve_dag(
                 for u_idx in range(n):
                     earliest_finish[u_idx] = weights[u_idx]
                     depth[u_idx] = 1
+                    hops[u_idx] = 1
                     parent[u_idx] = -1
                     if in_degree[u_idx] == 0:
                         order[order_len] = <uint32_t>u_idx
@@ -717,8 +721,11 @@ def solve_dag(
                     head += 1
                     u_finish = earliest_finish[u]
                     u_depth = depth[u]
+                    u_hops = hops[u]
                     for e in range(row_ptr[u], row_ptr[u + 1]):
                         v = successors[e]
+                        if u_hops + 1 > hops[v]:
+                            hops[v] = u_hops + 1
                         later = u_finish > earliest_start[v]
                         tied = u_finish == earliest_start[v]
                         if later or (
@@ -751,12 +758,12 @@ def solve_dag(
                     memset(flags, 0, <size_t>n)
 
                 sink = 0
-                max_depth = depth[0]
+                max_depth = hops[0]
                 for u_idx in range(1, n):
                     if earliest_finish[u_idx] > earliest_finish[sink]:
                         sink = u_idx
-                    if depth[u_idx] > max_depth:
-                        max_depth = depth[u_idx]
+                    if hops[u_idx] > max_depth:
+                        max_depth = hops[u_idx]
                 makespan = earliest_finish[sink]
 
                 # 3. Backward pass: latest finish times.
@@ -823,6 +830,7 @@ def solve_dag(
         free(earliest_finish)
         free(latest_finish)
         free(depth)
+        free(hops)
         free(parent)
         free(order)
         free(flags)
