@@ -6,6 +6,7 @@ view of a trace slices warm-up and step limits the same way.
 
 from __future__ import annotations
 
+import dataclasses
 import pathlib
 import warnings
 
@@ -130,6 +131,38 @@ def slice_steps_and_kernels(
     return session.get_or_compute_slice(
         key, lambda: _slice_steps_and_kernels_impl(steps, kernels, config)
     )
+
+
+def slice_network_ops(
+    steps: pl.DataFrame | None,
+    ops: pl.DataFrame,
+    config: models.AnalysisConfig,
+) -> pl.DataFrame:
+    """Restricts network calls to the requested ranks, devices and steps.
+
+    Like :func:`slice_steps_and_kernels`, except that the device filter
+    keeps host calls (device -1), such as MPI and UCX, of the kept ranks.
+
+    Args:
+        steps: The trial's step table, or None to skip step slicing.
+        ops: A ``network_ops`` table.
+        config: Rank, device and step options.
+
+    Returns:
+        The kept calls.
+    """
+    if steps is not None:
+        _, ops = slice_steps_and_kernels(
+            steps, ops, dataclasses.replace(config, devices=None)
+        )
+    if config.ranks is not None:
+        ops = ops.filter(pl.col("rank").is_in(list(config.ranks)))
+    if config.devices is not None:
+        ops = ops.filter(
+            pl.col("device").is_in(list(config.devices))
+            | (pl.col("device") == -1)
+        )
+    return ops
 
 
 def gpu_metrics_in_steps(
