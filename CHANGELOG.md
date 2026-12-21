@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- TensorRT imports now skip queries missing either compute timestamp, keep zero layer timings, and fall back to the next available timing or precision field when an export contains nulls. The timing and engine adapters are now v1.1 and the profile adapter v1.2 so cached tables are rebuilt (#47).
+- TensorRT imports used to crash on a null `startComputeMs`, report null precision as `NONE` and replace a zero layer median with the average. Queries missing either compute timestamp are now skipped, precision falls back to the next available field (or `UNKNOWN`), and a measured zero stays zero. Timing and engine adapters v1.1 and profile adapter v1.2 refresh the affected cache entries (#47).
 
 - The overlap report now includes GPU kernels that finish after the CPU step that launched them. Before, a busy GPU could appear completely idle when its work started after the last selected step ended (#34).
 
