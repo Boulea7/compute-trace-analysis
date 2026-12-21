@@ -1,6 +1,6 @@
 {
   "dataset": "cabhinaba/compute-trace-analysis-traces",
-  "revision": "53fcd332a11cd73834dd47d8bf20cfc8419a13cb",
+  "revision": "188e9d746d643c80a9a4814d4ecb035a8bcd75a9",
   "files": {
     "a/ncu_fp16.ncu-rep": {
       "bytes": 70213871,
@@ -105,6 +105,166 @@
     "h/nccl2/trace_rank3.json.gz": {
       "bytes": 46354,
       "sha256": "9044ce62db374f210b1625a72dedf42492e7afda5c4b1caf2331af6771b5ebb2"
+    },
+    "i/cprofile/gpt2/ranks1/rank0/bundle.yaml": {
+      "bytes": 214,
+      "sha256": "e89284599097c903b6f7aa5f2c65682e8007e3a131c87268084f717e59dba422"
+    },
+    "i/cprofile/gpt2/ranks1/rank0/cta_profile.json": {
+      "bytes": 260,
+      "sha256": "ecc0fd65d8806c5baef1212737e56a1798c36e9bb8b010838468f4c1a114cba2"
+    },
+    "i/cprofile/gpt2/ranks1/rank0/raw/profile.pstats": {
+      "bytes": 2415818,
+      "sha256": "36b295355ca5fad6ef9f6b1ac3216411885f4b00a5eb444026db4a5bc40d9dd6"
+    },
+    "i/cprofile/gpt2/ranks1/rank0/tables/cpu_functions.parquet": {
+      "bytes": 470767,
+      "sha256": "20717e860d21b91aa02a9ac08c226701b8e475cc747dcb1e92af2666c409f52b"
+    },
+    "i/cprofile/gpt2/ranks4/rank0/bundle.yaml": {
+      "bytes": 214,
+      "sha256": "3c3b3452d222448961d2b7e4db171c64b222e483839d7508f3d90fccca02edac"
+    },
+    "i/cprofile/gpt2/ranks4/rank0/cta_profile.json": {
+      "bytes": 260,
+      "sha256": "38c946d10a3d0b13ca509b510ac07a916fb852782fe58cb970960cb1cf6805fc"
+    },
+    "i/cprofile/gpt2/ranks4/rank0/raw/profile.pstats": {
+      "bytes": 2427658,
+      "sha256": "c5b3c773ec616d9edf5eee4832234c2cb9c2cf056195208d90aaeb33f4a71aec"
+    },
+    "i/cprofile/gpt2/ranks4/rank0/tables/cpu_functions.parquet": {
+      "bytes": 473494,
+      "sha256": "6cae83220a2a43c5d9d0a81a3797e9d1826812497b794fbcd5512b37808bce48"
+    },
+    "i/cprofile/gpt2/ranks4/rank1/bundle.yaml": {
+      "bytes": 213,
+      "sha256": "5d52357c6e14d4f015bde42cbc78c82eb688d89e385e1f455154e5b75c94bbb2"
+    },
+    "i/cprofile/gpt2/ranks4/rank1/cta_profile.json": {
+      "bytes": 260,
+      "sha256": "b6c6d9642b73228890a0bc780691e8b17140945d0377a3ef8dedae6b599f9bbe"
+    },
+    "i/cprofile/gpt2/ranks4/rank1/raw/profile.pstats": {
+      "bytes": 2428183,
+      "sha256": "340cfeddeecba96699996cc978be7afa390d05d734f8dadda566b7954c3f50c5"
+    },
+    "i/cprofile/gpt2/ranks4/rank1/tables/cpu_functions.parquet": {
+      "bytes": 474879,
+      "sha256": "0c651358c5c0df640e9a82c23b4f79b7dd94f28c6a6fed9015701fbfbafd73f1"
+    },
+    "i/cprofile/gpt2/ranks4/rank2/bundle.yaml": {
+      "bytes": 214,
+      "sha256": "68f2c5f43d92e2f28312bfb5552afc6662b9b463126121491d6524fbb2c732b7"
+    },
+    "i/cprofile/gpt2/ranks4/rank2/cta_profile.json": {
+      "bytes": 260,
+      "sha256": "dacf1a92ca6ede408bd850681068c70e75dfb9de0fa38cf6f5c0b0cef7924059"
+    },
+    "i/cprofile/gpt2/ranks4/rank2/raw/profile.pstats": {
+      "bytes": 2427320,
+      "sha256": "08559a8da56bf49754208c2bbedf699b6c3919de7dbaf92487e823b5ad643702"
+    },
+    "i/cprofile/gpt2/ranks4/rank2/tables/cpu_functions.parquet": {
+      "bytes": 477596,
+      "sha256": "11b3d2f420c23976569d11fcf3e733cfcd3d94ab28cbf8f868367f6f47bdc4c7"
+    },
+    "i/cprofile/gpt2/ranks4/rank3/bundle.yaml": {
+      "bytes": 214,
+      "sha256": "33851e04b60fbc994eb8ec574e0949799aa622998e7a8ae24402f355151cdd4f"
+    },
+    "i/cprofile/gpt2/ranks4/rank3/cta_profile.json": {
+      "bytes": 260,
+      "sha256": "dcb8fa6eadf06ced4eb660410944d8ef3b6ceb2525301b81437bc5fac8805ff2"
+    },
+    "i/cprofile/gpt2/ranks4/rank3/raw/profile.pstats": {
+      "bytes": 2430050,
+      "sha256": "b825b1110326f73d9d749c907e61552ed057d6bfeb701bb6d8aa8b02f39411a0"
+    },
+    "i/cprofile/gpt2/ranks4/rank3/tables/cpu_functions.parquet": {
+      "bytes": 477656,
+      "sha256": "95e62354610e79c135c34d90241de5e7549778b00745aa88917e32493b0aebd4"
+    },
+    "i/cprofile/resnet/ranks1/rank0/bundle.yaml": {
+      "bytes": 216,
+      "sha256": "d926351bdc835a1ba46764257454a1f9e39a39bd422ba48a7558863e4d2d7ccd"
+    },
+    "i/cprofile/resnet/ranks1/rank0/cta_profile.json": {
+      "bytes": 260,
+      "sha256": "f32eb73de62845ccc6ee8703a36e650af074270411c9817e46c99650e169b380"
+    },
+    "i/cprofile/resnet/ranks1/rank0/raw/profile.pstats": {
+      "bytes": 1673637,
+      "sha256": "f9fd1fb6ebaa39a1b7ab50b56da6c91fc2fbc843d4b51fe48a12bf3d656e0bd5"
+    },
+    "i/cprofile/resnet/ranks1/rank0/tables/cpu_functions.parquet": {
+      "bytes": 329028,
+      "sha256": "bc94d10f5f965b94764cfbdc84be9d2a44f8b91946085b3992174f3c820721eb"
+    },
+    "i/cprofile/resnet/ranks4/rank0/bundle.yaml": {
+      "bytes": 216,
+      "sha256": "fd68b9862fc5cf30f3a3896cb88a054fd99b427cff0c92eb77ad6dee5cd7ac91"
+    },
+    "i/cprofile/resnet/ranks4/rank0/cta_profile.json": {
+      "bytes": 260,
+      "sha256": "055f652d38975d0563d33bd837bf3bcdc95db72f2698cc35d60430a6be6d80c2"
+    },
+    "i/cprofile/resnet/ranks4/rank0/raw/profile.pstats": {
+      "bytes": 1687782,
+      "sha256": "230d4c00606fe73b343a6ae5b58d627b8d3fbc8cbdfc950f2d46babdb02bd6ef"
+    },
+    "i/cprofile/resnet/ranks4/rank0/tables/cpu_functions.parquet": {
+      "bytes": 333964,
+      "sha256": "4fe703c507f4372183b8a4d098b38313bd34ad2e5e6c88217927bfaf8b93db18"
+    },
+    "i/cprofile/resnet/ranks4/rank1/bundle.yaml": {
+      "bytes": 216,
+      "sha256": "c1cb5a3c7ee786e2aeef4e355915f1034ed3063032424c2fb7b6651fde4fd60a"
+    },
+    "i/cprofile/resnet/ranks4/rank1/cta_profile.json": {
+      "bytes": 260,
+      "sha256": "54c9cfcd5340f66a93b1bdaf77c28d3f5a753ed1e25bbd1c16d530bcb7229d08"
+    },
+    "i/cprofile/resnet/ranks4/rank1/raw/profile.pstats": {
+      "bytes": 1687782,
+      "sha256": "9a0e5c9eb3a19acd56ff6befe07e924687845e9525f2609015c2376dcec557a4"
+    },
+    "i/cprofile/resnet/ranks4/rank1/tables/cpu_functions.parquet": {
+      "bytes": 333894,
+      "sha256": "ba63d6c36371079f50ffab5f2a955f7d903327f3c5b35ef8c444d7072bc2ca27"
+    },
+    "i/cprofile/resnet/ranks4/rank2/bundle.yaml": {
+      "bytes": 216,
+      "sha256": "d1527d499f294d71b13f67d30aa14b4cd293682b246ae3e4ead7bc59514271f3"
+    },
+    "i/cprofile/resnet/ranks4/rank2/cta_profile.json": {
+      "bytes": 260,
+      "sha256": "38de58acdb09e8f743dafa396a798f45ff19050917c4207f17092b697cb5306c"
+    },
+    "i/cprofile/resnet/ranks4/rank2/raw/profile.pstats": {
+      "bytes": 1687782,
+      "sha256": "e47049b38e485c57b82dbe8ee2bc061ca97fb13686b4d8815cb479f4a6913100"
+    },
+    "i/cprofile/resnet/ranks4/rank2/tables/cpu_functions.parquet": {
+      "bytes": 335978,
+      "sha256": "bfc718e805c2a86060e3f619d0ae6a3f12f328c80510dbd243f4834a794fae5c"
+    },
+    "i/cprofile/resnet/ranks4/rank3/bundle.yaml": {
+      "bytes": 216,
+      "sha256": "863c07b93ea250af462447183b31ad6502516e5fe0f10cc2a6dab804b1666cb2"
+    },
+    "i/cprofile/resnet/ranks4/rank3/cta_profile.json": {
+      "bytes": 260,
+      "sha256": "5525a08d832ffe633ec619d982467e7ed222fcefc9a5e9431b2255cbf2dc377c"
+    },
+    "i/cprofile/resnet/ranks4/rank3/raw/profile.pstats": {
+      "bytes": 1687782,
+      "sha256": "fcf6765d0d405e08f92ba7df01a2a7a94a68af2adcab68c34046ce71e1419555"
+    },
+    "i/cprofile/resnet/ranks4/rank3/tables/cpu_functions.parquet": {
+      "bytes": 335717,
+      "sha256": "b2ede69b8b6c2e4d2bf80fa17283d37d5f3883b16ae8662186f748efbae657ca"
     }
   }
 }

@@ -21,6 +21,7 @@ from cta.adapters import common as adapters_common
 from cta.profiling import base
 from cta.profiling import recorder as recorder_mod
 from cta.profiling.profilers import chakra as chakra_prof
+from cta.profiling.profilers import cprofile as cprofile_prof
 from cta.profiling.profilers import jax as jax_prof
 from cta.profiling.profilers import jtop as jtop_prof
 from cta.profiling.profilers import kineto as kineto_prof
@@ -35,6 +36,10 @@ from tests._fixtures import kineto as kineto_fixture
 from tests._fixtures import ncu as ncu_fixture
 from tests._fixtures import nsys as nsys_fixture
 from tests._fixtures import trtexec as trtexec_fixture
+
+REAL_CPU_DIR = (
+    pathlib.Path(__file__).resolve().parents[2] / "data_real" / "i" / "cprofile"
+)
 
 _SAMPLE_PERF_SCRIPT = (
     "# captured on : Linux\n"
@@ -736,6 +741,27 @@ def test_per_rank_captures_merge_as_separate_ranks(
         (tmp_path / "out" / f"rank{rank}" / "cta_profile.json").read_text()
     )
     assert manifest["world_size"] == 2
+
+
+@pytest.mark.parametrize("workload", ["resnet", "gpt2"])
+def test_real_per_rank_cprofile_captures_match_their_pstats(
+    workload: str,
+) -> None:
+    run = REAL_CPU_DIR / workload / "ranks4"
+    if not (run / "rank3" / "raw" / "profile.pstats").exists():
+        pytest.skip(
+            "real captures not fetched (python scripts/fetch_real_traces.py i)"
+        )
+    key = ["name", "module"]
+    for rank in range(4):
+        bundle = run / f"rank{rank}"
+        table = pl.read_parquet(bundle / "tables" / "cpu_functions.parquet")
+        parsed = cprofile_prof.parse_pstats_file(
+            bundle / "raw" / "profile.pstats", rank=rank
+        )
+        assert table.sort(key).equals(parsed.sort(key))
+        manifest = json.loads((bundle / "cta_profile.json").read_text())
+        assert manifest["world_size"] == 4
 
 
 def test_kineto_schedule_options_are_refused_on_the_command_line(
