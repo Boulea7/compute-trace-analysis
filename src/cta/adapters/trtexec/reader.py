@@ -123,9 +123,9 @@ class TrtTimingAdapter:
         """Converts the timing exports of an artifact to steps and kernels.
 
         Queries are numbered across all files in sorted path order. Queries
-        without a positive overall span are skipped. A missing H2D (D2H)
-        start defaults to the compute start (end), and a missing copy end to
-        that copy's start.
+        missing either compute timestamp or without a positive overall span
+        are skipped. A missing H2D (D2H) start defaults to the compute start
+        (end), and a missing copy end to that copy's start.
 
         Args:
             artifact: The artifact whose JSON files are read.
@@ -427,21 +427,19 @@ class TrtEngineInfoAdapter:
                         }
                     )
                 elif isinstance(layer, dict):
-                    name = str(layer.get("Name", ""))
+                    name = str(layer.get("Name") or "")
                     layer_type = str(
-                        layer.get(
-                            "LayerType", layer.get("ParameterType", "Unknown")
-                        )
+                        layer.get("LayerType")
+                        or layer.get("ParameterType")
+                        or "Unknown"
                     )
-                    tactic = str(
-                        layer.get("TacticName", layer.get("TacticValue", ""))
-                    )
+                    tactic = layer.get("TacticName") or layer.get("TacticValue")
                     layer_rows.append(
                         {
                             "name": name,
                             "layer_type": layer_type,
                             "precision": _extract_trt_precision(layer),
-                            "tactic": tactic,
+                            "tactic": "" if tactic is None else str(tactic),
                             "is_fused": _is_fused_layer_name(name),
                         }
                     )

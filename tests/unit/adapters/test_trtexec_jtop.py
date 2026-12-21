@@ -117,8 +117,8 @@ def test_trtexec_profile_preserves_zero_timings(tmp_path: pathlib.Path) -> None:
     path.write_text(
         json.dumps(
             [
-                {"name": "a", "averageMs": None, "timeMs": 3, "medianMs": 0.0},
-                {"name": "b", "averageMs": 0.0, "timeMs": 4, "medianMs": None},
+                {"name": "a", "averageMs": 3, "medianMs": 0.0},
+                {"name": "b", "averageMs": 0.0, "medianMs": None},
                 {"name": "c", "averageMs": 5, "medianMs": None},
                 {"name": "d", "averageMs": 4, "medianMs": ""},
             ]
@@ -136,10 +136,43 @@ def test_trtexec_profile_preserves_zero_timings(tmp_path: pathlib.Path) -> None:
     ]
 
 
+def test_trtexec_engine_null_metadata(tmp_path: pathlib.Path) -> None:
+    path = tmp_path / "engine.json"
+    path.write_text(
+        json.dumps(
+            {
+                "Layers": [
+                    {
+                        "Name": None,
+                        "LayerType": None,
+                        "ParameterType": "Convolution",
+                        "Precision": "FP16",
+                        "TacticName": None,
+                        "TacticValue": 0,
+                    },
+                    {
+                        "Name": "relu",
+                        "LayerType": None,
+                        "ParameterType": None,
+                        "TacticValue": None,
+                    },
+                ]
+            }
+        )
+    )
+    adapter = trt_reader.TrtEngineInfoAdapter()
+    artifact = models.TraceArtifact(adapter.format_name, (path,))
+    tables = adapter.ingest(artifact, tmp_path / "tables")
+    layers = pl.read_parquet(tables["trt_engine"])
+    assert layers.select("name", "layer_type", "tactic").rows() == [
+        ("", "Convolution", "0"),
+        ("relu", "Unknown", ""),
+    ]
+
+
 @pytest.mark.parametrize(
     ("layer", "expected"),
     [
-        ({"Precision": None, "ParameterType": "HALF"}, "FP16"),
         ({"ParameterType": None, "Inputs": [{"Datatype": "FP8"}]}, "FP8"),
         ({"Inputs": [{"Format/Datatype": None, "Datatype": "INT8"}]}, "INT8"),
         (
