@@ -208,6 +208,19 @@ def test_distributed_chakra_plots(tmp_path: pathlib.Path) -> None:
         assert out_path.exists()
 
 
+@pytest.mark.parametrize("kind_name", ["breakdown", "critical_path"])
+def test_critical_path_bars_add_up_to_the_path(
+    tmp_path: pathlib.Path, kind_name: str
+) -> None:
+    chakra.write_memory_bound_et(tmp_path / "run" / "trace.rank0.et")
+    report = cta.analyze(
+        tmp_path / "run", aspects=["critical_path"], cache_dir=tmp_path / "c"
+    )
+    chart, _ = plots.build_chart(context.DataContext(report), kind_name)
+    stack = chart.panels[0].traces
+    assert [trace.y for trace in stack] == [[100], [300], [600]]
+
+
 def test_ncu_and_edge_plots(tmp_path: pathlib.Path) -> None:
     bundle = tmp_path / "bundle"
     ncu.write_csv(bundle / "ncu.csv")
