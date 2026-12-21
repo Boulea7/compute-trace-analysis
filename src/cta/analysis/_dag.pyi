@@ -27,6 +27,7 @@ def solve_dag(
     is_comm: np.ndarray,
     is_compute: np.ndarray,
     size_bytes: np.ndarray,
+    matched_send: np.ndarray,
     edge_src: np.ndarray,
     edge_dst: np.ndarray,
 ) -> dict[str, Any]: ...

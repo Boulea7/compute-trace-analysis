@@ -34,7 +34,8 @@ class DagStats:
         cp_compute_ns: Compute time on the critical path.
         cp_exposed_comm_ns: Communication time on the critical path.
         cp_comm_bytes: Bytes moved by the communication ops on the critical
-            path.
+            path. A send -> recv transfer counts once, whether one or both
+            of its ends are on the path.
         mean_slack_ns: Mean slack over all nodes.
         zero_slack_ratio: Fraction of nodes with (near-)zero slack.
     """
@@ -63,6 +64,8 @@ class DagGraph:
         is_comm: Whether each vertex is a communication op.
         is_compute: Whether each vertex is a compute op.
         size_bytes: Bytes moved by each vertex.
+        matched_send: For a receive linked to a send, the send's vertex;
+            -1 for every other vertex.
         edge_src: Source vertex of each edge (an edge can repeat).
         edge_dst: Destination vertex of each edge.
     """
@@ -72,6 +75,7 @@ class DagGraph:
     is_comm: np.ndarray
     is_compute: np.ndarray
     size_bytes: np.ndarray
+    matched_send: np.ndarray
     edge_src: np.ndarray
     edge_dst: np.ndarray
 
@@ -112,13 +116,14 @@ def _prepare_dag(
             empty.astype(np.bool_),
             empty.astype(np.bool_),
             empty.astype(np.int64),
+            empty.astype(np.int64),
             empty.astype(np.uint32),
             empty.astype(np.uint32),
         )
         return empty_graph, 0
     # Contiguous global vertex ids 0..N-1 across all ranks.
     indexed = nodes.with_row_index("vid")
-    edge_src, edge_dst = _global_edges(indexed, edges)
+    edge_src, edge_dst, matched_send = _global_edges(indexed, edges)
 
     op_class = indexed["op_class"]
     is_comm = op_class.str.starts_with("comm_").fill_null(False).to_numpy()
@@ -139,6 +144,7 @@ def _prepare_dag(
         is_comm=np.ascontiguousarray(is_comm),
         is_compute=np.ascontiguousarray(is_compute),
         size_bytes=np.ascontiguousarray(size_bytes),
+        matched_send=matched_send,
         edge_src=np.ascontiguousarray(edge_src, dtype=np.uint32),
         edge_dst=np.ascontiguousarray(edge_dst, dtype=np.uint32),
     )
@@ -167,7 +173,8 @@ def solve_distributed_dag(nodes: pl.DataFrame, edges: pl.DataFrame) -> DagStats:
     depth, the lowest vertex id is the critical-path parent, so the path
     does not depend on the order of the rows. Comm ops without a recorded
     duration are weighted with a nominal 400GbE LogGP cost; a send/recv
-    pair splits that cost between its two ends.
+    pair splits that cost between its two ends. The bytes of a transfer
+    whose send and receive are both on the critical path count once.
 
     If the graph has a cycle, a ``RuntimeWarning`` is issued and the
     results are approximate: the nodes on or behind the cycle are ordered
@@ -204,6 +211,7 @@ def solve_distributed_dag(nodes: pl.DataFrame, edges: pl.DataFrame) -> DagStats:
         np.ascontiguousarray(graph.is_comm, dtype=np.uint8),
         np.ascontiguousarray(graph.is_compute, dtype=np.uint8),
         np.ascontiguousarray(graph.size_bytes, dtype=np.int64),
+        np.ascontiguousarray(graph.matched_send, dtype=np.int64),
         np.ascontiguousarray(graph.edge_src, dtype=np.uint32),
         np.ascontiguousarray(graph.edge_dst, dtype=np.uint32),
     )
@@ -277,6 +285,46 @@ def build_dag_edges(
         ``(edge_src_u32, edge_dst_u32, timing)`` where ``timing`` reports
         seconds spent indexing, resolving dependencies and linking P2P pairs.
     """
+    dep_src, dep_dst, p2p_src, p2p_dst, timing = _resolve_edges(
+        rank,
+        node_id,
+        is_send,
+        is_recv,
+        src_rank,
+        dst_rank,
+        tag,
+        e_rank,
+        e_src,
+        e_dst,
+        threads,
+    )
+    return (
+        _concatenate([dep_src, p2p_src]),
+        _concatenate([dep_dst, p2p_dst]),
+        timing,
+    )
+
+
+def _resolve_edges(
+    rank: np.ndarray,
+    node_id: np.ndarray,
+    is_send: np.ndarray,
+    is_recv: np.ndarray,
+    src_rank: np.ndarray,
+    dst_rank: np.ndarray,
+    tag: np.ndarray,
+    e_rank: np.ndarray,
+    e_src: np.ndarray,
+    e_dst: np.ndarray,
+    threads: int,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, dict[str, float]]:
+    """Returns ``build_dag_edges``'s dependency and P2P edges apart.
+
+    Returns:
+        ``(dep_src, dep_dst, p2p_src, p2p_dst, timing)``: the resolved
+        intra-rank dependency edges, each send linked to its receive, and
+        the timing that ``build_dag_edges`` reports.
+    """
     rank_c = np.ascontiguousarray(rank, dtype=np.uint64)
     node_id_c = np.ascontiguousarray(node_id, dtype=np.uint64)
     is_send_c = np.ascontiguousarray(is_send, dtype=np.uint8)
@@ -331,21 +379,6 @@ def build_dag_edges(
     p2p_src, p2p_dst = _dag.link_point_to_point(
         is_send_c, is_recv_c, src_rank_c, dst_rank_c, tag_c
     )
-    src_parts = [part[0] for part in dep_parts if len(part[0])]
-    dst_parts = [part[1] for part in dep_parts if len(part[1])]
-    if len(p2p_src):
-        src_parts.append(p2p_src)
-        dst_parts.append(p2p_dst)
-    if src_parts:
-        out_src = (
-            src_parts[0] if len(src_parts) == 1 else np.concatenate(src_parts)
-        )
-        out_dst = (
-            dst_parts[0] if len(dst_parts) == 1 else np.concatenate(dst_parts)
-        )
-    else:
-        out_src = np.empty(0, dtype=np.uint32)
-        out_dst = np.empty(0, dtype=np.uint32)
     t3 = time.perf_counter()
 
     timing = {
@@ -353,13 +386,27 @@ def build_dag_edges(
         "dependencies": t2 - t1,
         "link": t3 - t2,
     }
-    return out_src, out_dst, timing
+    return (
+        _concatenate([part[0] for part in dep_parts]),
+        _concatenate([part[1] for part in dep_parts]),
+        p2p_src,
+        p2p_dst,
+        timing,
+    )
+
+
+def _concatenate(parts: list[np.ndarray]) -> np.ndarray:
+    """Returns the non-empty parts joined, or an empty uint32 array."""
+    parts = [part for part in parts if len(part)]
+    if not parts:
+        return np.empty(0, dtype=np.uint32)
+    return parts[0] if len(parts) == 1 else np.concatenate(parts)
 
 
 def _global_edges(
     indexed: pl.DataFrame, edges: pl.DataFrame
-) -> tuple[np.ndarray, np.ndarray]:
-    """Returns the source and destination vertex ids of all edges.
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Returns the edges between vertices and the send matched to each recv.
 
     A vertex is a row of ``indexed``. Each intra-rank dependency becomes an
     edge between the rows that hold its two node ids, and the k-th send of
@@ -371,8 +418,9 @@ def _global_edges(
         edges: Intra-rank dependency edges in per-rank node ids.
 
     Returns:
-        Two equally long arrays: edge sources and edge destinations. An
-        edge can appear more than once.
+        Two equally long arrays, edge sources and edge destinations (an
+        edge can appear more than once), and per vertex the vertex of the
+        send linked to it, or -1 if it is not a linked receive.
 
     Raises:
         ValueError: If a node has a null ``rank`` or ``node_id``.
@@ -385,7 +433,7 @@ def _global_edges(
         is_recv=(pl.col("op_class") == "comm_recv").fill_null(False) & linkable,
     )
     edges = edges.drop_nulls(["rank", "src_id", "dst_id"])
-    sources, destinations, _ = build_dag_edges(
+    dep_src, dep_dst, p2p_src, p2p_dst, _ = _resolve_edges(
         _key(indexed["rank"]),
         _key(indexed["node_id"]),
         links["is_send"].to_numpy(),
@@ -396,8 +444,15 @@ def _global_edges(
         _key(edges["rank"]),
         _key(edges["src_id"]),
         _key(edges["dst_id"]),
+        0,
     )
-    return sources, destinations
+    matched_send = np.full(indexed.height, -1, dtype=np.int64)
+    matched_send[p2p_dst] = p2p_src
+    return (
+        _concatenate([dep_src, p2p_src]),
+        _concatenate([dep_dst, p2p_dst]),
+        matched_send,
+    )
 
 
 def _nominal_comm_cost_ns(size_bytes: np.ndarray) -> np.ndarray:

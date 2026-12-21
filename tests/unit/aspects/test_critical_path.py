@@ -61,3 +61,17 @@ def test_a_host_trace_without_durations_gives_only_size_and_depth(
         warnings.simplefilter("error")
         metrics = _metrics(tmp_path / "run", "critical_path", tmp_path)
     assert metrics == {"dag_depth": 6, "num_nodes": 6, "num_edges": 5}
+
+
+def test_a_send_and_its_receive_count_their_bytes_once(
+    tmp_path: pathlib.Path,
+) -> None:
+    trace = tmp_path / "p2p.goal"
+    trace.write_text(
+        "num_ranks 2\n"
+        "rank 0 {\nl1: send 10000000b to 1 tag 1 cpu 0 nic 0\n}\n"
+        "rank 1 {\nl1: recv 10000000b from 0 tag 1 cpu 0 nic 0\n}\n",
+        encoding="utf-8",
+    )
+    metrics = _metrics(trace, "critical_path", tmp_path)
+    assert metrics["cp_comm_mb"] == 10

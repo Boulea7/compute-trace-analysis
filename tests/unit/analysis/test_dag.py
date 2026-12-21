@@ -150,6 +150,77 @@ def test_a_send_and_receive_split_the_nominal_cost() -> None:
     assert stats.critical_path_ns == pytest.approx(2 * half)
 
 
+def test_a_transfer_with_both_ends_on_the_path_counts_once() -> None:
+    stats = _solve(
+        [
+            (0, 0, "comm_send", 0, 10_000_000, 0, 1, 1),
+            (1, 0, "comm_recv", 0, 10_000_000, 0, 1, 1),
+        ],
+        [],
+    )
+    assert stats.dag_depth == 2
+    assert stats.cp_comm_bytes == 10_000_000
+
+
+def test_a_transfer_counts_once_when_its_send_is_further_back() -> None:
+    stats = _solve(
+        [
+            (0, 1, "comm_send", 5, 64, 0, 1, 1),
+            (0, 2, "comm_send", 5, 32, 0, 1, 2),
+            (1, 1, "comm_recv", 5, 32, 0, 1, 2),
+            (1, 2, "comm_recv", 5, 64, 0, 1, 1),
+        ],
+        [(0, 1, 2), (1, 1, 2)],
+    )
+    assert (stats.critical_path_ns, stats.dag_depth) == (20, 4)
+    assert stats.cp_comm_bytes == 96
+
+
+def test_a_path_through_only_the_send_counts_the_transfer() -> None:
+    stats = _solve(
+        [
+            (0, 1, "comm_send", 5, 64, 0, 1, 3),
+            (0, 2, "compute", 100, 0),
+            (1, 1, "comm_recv", 5, 64, 0, 1, 3),
+        ],
+        [(0, 1, 2)],
+    )
+    assert stats.critical_path_ns == 105
+    assert stats.cp_comm_bytes == 64
+
+
+def test_a_path_into_a_receive_from_its_rank_counts_the_transfer() -> None:
+    stats = _solve(
+        [
+            (0, 1, "comm_send", 5, 64, 0, 1, 3),
+            (1, 1, "compute", 100, 0),
+            (1, 2, "comm_recv", 5, 64, 0, 1, 3),
+        ],
+        [(1, 1, 2)],
+    )
+    assert stats.critical_path_ns == 105
+    assert stats.cp_comm_bytes == 64
+
+
+def test_a_receive_without_a_send_counts_its_bytes() -> None:
+    stats = _solve([(1, 1, "comm_recv", 5, 64, 0, 1, 3)], [])
+    assert stats.cp_comm_bytes == 64
+
+
+def test_a_receive_after_a_send_to_another_rank_counts_both() -> None:
+    stats = _solve(
+        [
+            (0, 1, "comm_send", 1, 7, 0, 1, 3),
+            (1, 1, "comm_send", 50, 100, 1, 2, 3),
+            (1, 2, "comm_recv", 5, 7, 0, 1, 3),
+            (2, 1, "comm_recv", 1, 100, 1, 2, 3),
+        ],
+        [(1, 1, 2)],
+    )
+    assert stats.critical_path_ns == 55
+    assert stats.cp_comm_bytes == 107
+
+
 def test_the_kth_send_pairs_with_the_kth_receive_of_a_channel() -> None:
     ops = [
         (0, 1, "comm_send", 5, 8, 0, 1, 3),
@@ -261,6 +332,23 @@ def test_solve_dag_rejects_weights_that_are_not_finite(weight: float) -> None:
             np.zeros(2, dtype=np.uint8),
             np.ones(2, dtype=np.uint8),
             np.zeros(2, dtype=np.int64),
+            np.full(2, -1, dtype=np.int64),
+            np.array([0], dtype=np.uint32),
+            np.array([1], dtype=np.uint32),
+        )
+
+
+@pytest.mark.parametrize("sent_by", [-2, 2])
+def test_solve_dag_rejects_a_matched_send_outside_the_graph(
+    sent_by: int,
+) -> None:
+    with pytest.raises(ValueError, match="matched_send"):
+        _dag.solve_dag(
+            np.array([1.0, 1.0]),
+            np.ones(2, dtype=np.uint8),
+            np.zeros(2, dtype=np.uint8),
+            np.zeros(2, dtype=np.int64),
+            np.array([-1, sent_by], dtype=np.int64),
             np.array([0], dtype=np.uint32),
             np.array([1], dtype=np.uint32),
         )
@@ -272,6 +360,7 @@ def test_solve_dag_follows_negative_weights() -> None:
         np.zeros(2, dtype=np.uint8),
         np.ones(2, dtype=np.uint8),
         np.zeros(2, dtype=np.int64),
+        np.full(2, -1, dtype=np.int64),
         np.array([0], dtype=np.uint32),
         np.array([1], dtype=np.uint32),
     )
@@ -493,7 +582,7 @@ def _edge_pairs(
     ops: Sequence[tuple[object, ...]], edges: Sequence[tuple[int, int, int]]
 ) -> set[tuple[int, int]]:
     nodes, edge_table = _frames(ops, edges)
-    sources, destinations = dag._global_edges(
+    sources, destinations, _ = dag._global_edges(
         nodes.with_row_index("vid"), edge_table
     )
     return set(zip(sources.tolist(), destinations.tolist(), strict=True))

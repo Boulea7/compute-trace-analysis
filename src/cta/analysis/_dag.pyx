@@ -582,19 +582,23 @@ def solve_dag(
     const uint8_t[::1] is_comm,
     const uint8_t[::1] is_compute,
     const int64_t[::1] size_bytes,
+    const int64_t[::1] matched_send,
     const uint32_t[::1] edge_src,
     const uint32_t[::1] edge_dst,
 ) -> dict[str, object]:
     """Solves the critical path, depth and per-node slack of an execution DAG.
 
     Nodes on a cycle are ordered by a depth-first search, and the edges that
-    point back to an earlier node in that order are left out.
+    point back to an earlier node in that order are left out. A receive
+    whose ``matched_send`` is on the critical path adds no bytes: the send
+    counts them. ``matched_send`` is -1 for every other vertex.
     """
     cdef Py_ssize_t n = weights.shape[0]
     if (
         is_comm.shape[0] != n
         or is_compute.shape[0] != n
         or size_bytes.shape[0] != n
+        or matched_send.shape[0] != n
     ):
         raise ValueError("per-vertex arrays must have the same length")
     cdef Py_ssize_t m = edge_src.shape[0]
@@ -618,6 +622,8 @@ def solve_dag(
     for i in range(n):
         if not isfinite(weights[i]):
             raise ValueError("weights must be finite")
+        if matched_send[i] < -1 or matched_send[i] >= n:
+            raise ValueError("matched_send must be -1 or a vertex")
 
     cdef uint64_t* row_ptr = <uint64_t*>calloc(<size_t>(n + 1), sizeof(uint64_t))
     cdef uint64_t* cursor = <uint64_t*>malloc(<size_t>n * sizeof(uint64_t))
@@ -677,7 +683,8 @@ def solve_dag(
     cdef double slack_sum = 0.0, slack_comp = 0.0
     cdef double cp_compute = 0.0, cp_compute_comp = 0.0
     cdef double cp_comm = 0.0, cp_comm_comp = 0.0
-    cdef int64_t cp_comm_bytes = 0, cur_parent
+    cdef int64_t cp_comm_bytes = 0, cur_parent, sent_by
+    cdef Py_ssize_t path_len = 0, step
     cdef bint bad_edge = False
     cdef bint later, tied
 
@@ -850,7 +857,16 @@ def solve_dag(
                         _neumaier_add(
                             &cp_comm, &cp_comm_comp, weights[cur_parent]
                         )
-                        cp_comm_bytes += size_bytes[cur_parent]
+                    path_len += 1
+                    cur_parent = parent[cur_parent]
+
+                # 7. Bytes of the path's comm ops; a send's receive adds none.
+                cur_parent = <int64_t>sink
+                for step in range(path_len):
+                    if is_comm[cur_parent]:
+                        sent_by = matched_send[cur_parent]
+                        if sent_by < 0 or not flags[sent_by]:
+                            cp_comm_bytes += size_bytes[cur_parent]
                     cur_parent = parent[cur_parent]
 
         if bad_edge:
