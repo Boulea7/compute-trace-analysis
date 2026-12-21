@@ -1,6 +1,6 @@
 {
   "dataset": "cabhinaba/compute-trace-analysis-traces",
-  "revision": "188e9d746d643c80a9a4814d4ecb035a8bcd75a9",
+  "revision": "88e6b57e9dd68fd78757223573aa45be9baf6ace",
   "files": {
     "a/ncu_fp16.ncu-rep": {
       "bytes": 70213871,
@@ -265,6 +265,54 @@
     "i/cprofile/resnet/ranks4/rank3/tables/cpu_functions.parquet": {
       "bytes": 335717,
       "sha256": "b2ede69b8b6c2e4d2bf80fa17283d37d5f3883b16ae8662186f748efbae657ca"
+    },
+    "j/p2p/rank0/bundle.yaml": {
+      "bytes": 257,
+      "sha256": "b24893ebff1b7b7801404d2ca1b41049f074c6526d3a7453af9546d4a8aaaa4e"
+    },
+    "j/p2p/rank0/cta_profile.json": {
+      "bytes": 502,
+      "sha256": "e3850fb2569f915cf64ba678d89c5d41b077a7d8d9009d9fa2cb54edd9052a40"
+    },
+    "j/p2p/rank0/raw/host_execution_trace_rank0.json": {
+      "bytes": 377292,
+      "sha256": "a80006e74ac2bf31b40bdab859812279d65b37037f55644fcc0b45af594f5622"
+    },
+    "j/p2p/rank0/tables/edges.parquet": {
+      "bytes": 5803,
+      "sha256": "4ef2f88668515784fbc3172ffc610f3dcc23a8b71ff732513b9467c9ebe5aa80"
+    },
+    "j/p2p/rank0/tables/nodes.parquet": {
+      "bytes": 9196,
+      "sha256": "b1dc7364008c20714e866b3042314b7fe3b5f2b6e1e948e44c226318b66e0051"
+    },
+    "j/p2p/rank0/tables/traffic.parquet": {
+      "bytes": 1570,
+      "sha256": "7bdd2b3d2a7ad1a377835c24b50ab79aaad6820e60c4048a327039e61137449d"
+    },
+    "j/p2p/rank1/bundle.yaml": {
+      "bytes": 257,
+      "sha256": "c43f66596143d179b145836a4d3ecc2117b2b334c2bd43f2e0a2ecccb67f38c2"
+    },
+    "j/p2p/rank1/cta_profile.json": {
+      "bytes": 502,
+      "sha256": "d09627c0eff51b8cfad49f38d868fd8625fb1009fc982f8af65b0ad4a17fe708"
+    },
+    "j/p2p/rank1/raw/host_execution_trace_rank1.json": {
+      "bytes": 255919,
+      "sha256": "0488bbbf73cfc18cc5308ff7999cc290f75eb150c1f86802a46f87118b1cdd92"
+    },
+    "j/p2p/rank1/tables/edges.parquet": {
+      "bytes": 4459,
+      "sha256": "16f49f3e1d71719866cc108942345180f49c3d7acb932308e9000ae8d128a1fa"
+    },
+    "j/p2p/rank1/tables/nodes.parquet": {
+      "bytes": 7811,
+      "sha256": "c76ea3773ad909c2b35437b9165f74f0c3e183fad92509b1b3d999ce88ca0ada"
+    },
+    "j/p2p/rank1/tables/traffic.parquet": {
+      "bytes": 1570,
+      "sha256": "74f228c227cd53e1b824e9e20cc13b019b0bef15d649860e71765549821e2fd2"
     }
   }
 }
