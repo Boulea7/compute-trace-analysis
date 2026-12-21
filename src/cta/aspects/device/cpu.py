@@ -23,27 +23,29 @@ def _read_cpu_table(
     if path is None:
         return pl.DataFrame()
     df = cache.read_table(path)
-    if config.ranks is not None and df.height and "rank" in df.columns:
+    if df.is_empty():
+        return df
+    if "rank" not in df.columns:
+        df = df.with_columns(pl.lit(0).alias("rank"))
+    if config.ranks is not None:
         df = df.filter(pl.col("rank").is_in(list(config.ranks)))
     return df
 
 
 def _mean_over_trials(
-    frames: list[pl.DataFrame],
-    key: str,
-    value_column: str,
-    count_column: str | None = None,
+    frames: list[pl.DataFrame], key: str, *values: str
 ) -> pl.DataFrame:
-    """Averages per-trial entity frames by ``key``."""
+    """Averages each entity over the trials that recorded it."""
     if not frames:
-        cols: dict[str, list[object]] = {key: [], value_column: []}
-        if count_column is not None:
-            cols[count_column] = []
-        return pl.DataFrame(cols)
-    aggs = [pl.col(value_column).mean()]
-    if count_column is not None:
-        aggs.append(pl.col(count_column).mean().round(0).cast(pl.Int64))
-    return pl.concat(frames).group_by(key).agg(aggs)
+        key_type = (
+            pl.Struct({"name": pl.String, "module": pl.String})
+            if key == "name"
+            else pl.String()
+        )
+        return pl.DataFrame(
+            schema={key: key_type, **dict.fromkeys(values, pl.Float64)}
+        )
+    return pl.concat(frames).group_by(key).agg(pl.col(*values).mean())
 
 
 @plugins.register_aspect(
@@ -86,7 +88,6 @@ class CpuAspect(plugins.Aspect):
         labels = [group.label for group in groups]
         trials: list[dict[str, list[float]]] = []
         func_totals: list[pl.DataFrame] = []
-        cum_totals: list[pl.DataFrame] = []
         module_totals: list[pl.DataFrame] = []
         any_calls = False
         any_samples = False
@@ -101,62 +102,63 @@ class CpuAspect(plugins.Aspect):
                 "top5_share_pct": [],
             }
             trial_funcs: list[pl.DataFrame] = []
-            trial_cums: list[pl.DataFrame] = []
             trial_modules: list[pl.DataFrame] = []
 
             for table_paths in tables[group.group_id]:
                 df = _read_cpu_table(table_paths, config)
                 if df.is_empty():
                     continue
-                per_rank_ns = (
-                    df.group_by("rank")
-                    .agg(pl.col("self_ns").sum().alias("ns"))["ns"]
-                    .to_numpy()
+                # Divide by all observed ranks, including those missing a name.
+                ranks = df["rank"].n_unique()
+                df = df.with_columns(
+                    pl.col("self_ns", "cum_ns", "calls", "samples").cast(
+                        pl.Float64
+                    )
                 )
-                total_self_ns = float(df["self_ns"].to_numpy().sum())
-                total_cpu_ms = float(np.mean(per_rank_ns) / 1e6)
-                total_calls = int(df["calls"].to_numpy().sum())
-                total_samples = int(df["samples"].to_numpy().sum())
+                rank_ns_per_ms = 1e6 * ranks
+                total_cpu_ms = float(df["self_ns"].sum()) / rank_ns_per_ms
+                total_calls = float(df["calls"].sum()) / ranks
+                total_samples = float(df["samples"].sum()) / ranks
 
                 metric_values["total_cpu_ms"].append(total_cpu_ms)
                 if total_calls > 0:
                     any_calls = True
-                    metric_values["total_calls"].append(float(total_calls))
+                    metric_values["total_calls"].append(total_calls)
                 if total_samples > 0:
                     any_samples = True
-                    metric_values["total_samples"].append(float(total_samples))
+                    metric_values["total_samples"].append(total_samples)
 
-                by_name = df.group_by("name").agg(
-                    (pl.col("self_ns").sum().cast(pl.Float64) / 1e6).alias(
-                        "self_ms"
-                    ),
-                    (pl.col("cum_ns").max().cast(pl.Float64) / 1e6).alias(
-                        "cum_ms"
-                    ),
-                    pl.col("calls").sum().alias("calls"),
-                    pl.col("samples").sum().alias("samples"),
+                self_ms = (pl.col("self_ns").sum() / rank_ns_per_ms).alias(
+                    "self_ms"
                 )
-                metric_values["unique_functions"].append(float(by_name.height))
+                # Use the producer's full identity as one comparison key.
+                by_func = df.group_by(
+                    pl.struct("name", "module").alias("name")
+                ).agg(
+                    self_ms,
+                    (pl.col("cum_ns").sum() / rank_ns_per_ms).alias("cum_ms"),
+                    pl.col("calls").sum() / ranks,
+                    pl.col("samples").sum() / ranks,
+                )
+                metric_values["unique_functions"].append(
+                    float(df["name"].n_unique())
+                )
 
-                if total_self_ns > 0:
+                if total_cpu_ms > 0:
                     sorted_self = (
-                        by_name["self_ms"]
+                        by_func["self_ms"]
                         .sort(descending=True)
                         .to_numpy()
                         .astype(np.float64)
                     )
-                    denom_ms = total_self_ns / 1e6
                     metric_values["top1_share_pct"].append(
-                        float(sorted_self[:1].sum() / denom_ms * 100.0)
+                        float(sorted_self[:1].sum() / total_cpu_ms * 100.0)
                     )
                     metric_values["top5_share_pct"].append(
-                        float(sorted_self[:5].sum() / denom_ms * 100.0)
+                        float(sorted_self[:5].sum() / total_cpu_ms * 100.0)
                     )
 
-                trial_funcs.append(
-                    by_name.select("name", "self_ms", "calls", "samples")
-                )
-                trial_cums.append(by_name.select("name", "cum_ms"))
+                trial_funcs.append(by_func)
                 by_mod = (
                     df.with_columns(
                         pl.when(pl.col("module") == "")
@@ -165,32 +167,16 @@ class CpuAspect(plugins.Aspect):
                         .alias("module")
                     )
                     .group_by("module")
-                    .agg(
-                        (pl.col("self_ns").sum().cast(pl.Float64) / 1e6).alias(
-                            "self_ms"
-                        )
-                    )
+                    .agg(self_ms)
                 )
                 trial_modules.append(by_mod)
 
             trials.append(metric_values)
-            if trial_funcs:
-                func_totals.append(
-                    pl.concat(trial_funcs)
-                    .group_by("name")
-                    .agg(
-                        pl.col("self_ms").mean(),
-                        pl.col("calls").mean().round(0).cast(pl.Int64),
-                        pl.col("samples").mean().round(0).cast(pl.Int64),
-                    )
+            func_totals.append(
+                _mean_over_trials(
+                    trial_funcs, "name", "self_ms", "cum_ms", "calls", "samples"
                 )
-            else:
-                func_totals.append(
-                    pl.DataFrame(
-                        {"name": [], "self_ms": [], "calls": [], "samples": []}
-                    )
-                )
-            cum_totals.append(_mean_over_trials(trial_cums, "name", "cum_ms"))
+            )
             module_totals.append(
                 _mean_over_trials(trial_modules, "module", "self_ms")
             )
@@ -221,14 +207,13 @@ class CpuAspect(plugins.Aspect):
                 key_column="name",
                 value_column="self_ms",
                 count_column=count_col,
-            )
-        if any(frame.height for frame in cum_totals):
+            ).unnest("name")
             details["by_cum_time"] = stats.compare_entity_tables(
                 labels,
-                cum_totals,
+                func_totals,
                 key_column="name",
                 value_column="cum_ms",
-            )
+            ).unnest("name")
         if any(frame.height for frame in module_totals):
             details["by_module"] = stats.compare_entity_tables(
                 labels,
