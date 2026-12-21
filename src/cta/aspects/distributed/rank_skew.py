@@ -68,6 +68,9 @@ class RankSkewAspect(plugins.Aspect):
             config: Comparison settings; only the significance level is
                 used.
 
+        A trace without durations, such as a PyTorch host trace captured
+        without Kineto, gives no compute metrics.
+
         Returns:
             Summary metrics, the last non-empty trial's per-rank table of
             each group keyed by its label, and a ``share_Rank-Skew`` scalar
@@ -115,13 +118,15 @@ class RankSkewAspect(plugins.Aspect):
                 )
 
                 metric_values["world_size"].append(float(world_size))
-                metric_values["max_rank_compute_us"].append(max_compute_us)
-                metric_values["mean_rank_compute_us"].append(mean_compute_us)
-                metric_values["compute_skew_ratio"].append(skew_ratio)
                 metric_values["max_rank_comm_mb"].append(
                     float(comm_mb.max()) if world_size else 0.0
                 )
                 metric_values["comm_jains_fairness"].append(jains_index)
+                if nodes["duration_ns"].null_count() == nodes.height:
+                    continue
+                metric_values["max_rank_compute_us"].append(max_compute_us)
+                metric_values["mean_rank_compute_us"].append(mean_compute_us)
+                metric_values["compute_skew_ratio"].append(skew_ratio)
 
             trials.append(metric_values)
             per_rank_by_label[group.label] = last_per_rank

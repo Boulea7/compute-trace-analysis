@@ -413,6 +413,76 @@ def _argument(node: dict[str, Any], name: str) -> int | None:
     return value if isinstance(value, int) else None
 
 
+_OBSERVER_NODE_PREFIX = "[pytorch|profiler|execution_trace|"
+
+
+def _node_attr(node: dict[str, Any], name: str) -> Any:
+    """Returns the value of a host trace node's attribute, or None."""
+    for attr in node.get("attrs") or ():
+        if isinstance(attr, dict) and attr.get("name") == name:
+            return attr.get("value")
+    return None
+
+
+def _observer_ops(
+    payload: dict[str, Any],
+) -> tuple[list[dict[str, Any]], dict[int, int | None]] | None:
+    """Returns the ops of a PyTorch observer trace and their own times.
+
+    PyTorch's ExecutionTraceObserver gives each op an ``rf_id`` attribute and
+    its enclosing op as ``ctrl_deps``, with no durations. The ops come back
+    in id order, which is the order they started in, without the process
+    and thread entries. An op's own time is its Kineto duration from
+    ``cta_op_times`` less those of the ops directly inside it; an op
+    Kineto missed counts the time of the timed ops inside it. All times are
+    None when the trace has no Kineto durations.
+
+    Args:
+        payload: The parsed host trace.
+
+    Returns:
+        The ops and each op id's own time in nanoseconds, or None for a trace
+        not written by the observer.
+    """
+    nodes = [
+        node for node in payload.get("nodes", ()) if isinstance(node, dict)
+    ]
+    if not any(_node_attr(node, "rf_id") is not None for node in nodes):
+        return None
+    ops = sorted(
+        (
+            node
+            for node in nodes
+            if not str(node.get("name", "")).startswith(_OBSERVER_NODE_PREFIX)
+        ),
+        key=lambda node: _safe_int(node.get("id"), 0),
+    )
+    kineto_us: dict[int, float] = {}
+    for entry in payload.get("cta_op_times") or ():
+        if isinstance(entry, list) and len(entry) == 2:
+            rf_id, dur_us = entry
+            kineto_us[_safe_int(rf_id, -1)] = dur_us
+    inclusive: dict[int, int] = {}
+    for op in ops:
+        rf_id = _node_attr(op, "rf_id")
+        if rf_id is not None and _safe_int(rf_id, -1) in kineto_us:
+            inclusive[_safe_int(op.get("id"), 0)] = _safe_duration_ns(
+                kineto_us[_safe_int(rf_id, -1)]
+            )
+    if not inclusive:
+        return ops, {_safe_int(op.get("id"), 0): None for op in ops}
+    inside: dict[int, int] = {}
+    own: dict[int, int | None] = {}
+    for op in reversed(ops):
+        op_id = _safe_int(op.get("id"), 0)
+        total = inclusive.get(op_id, inside.get(op_id, 0))
+        own[op_id] = max(0, total - inside.get(op_id, 0))
+        parent = op.get("ctrl_deps")
+        if isinstance(parent, int):
+            inside[parent] = inside.get(parent, 0) + total
+    return ops, own
+
+
 def _drop_backend_twins(
     names: list[str],
     op_classes: list[str],
@@ -475,11 +545,16 @@ def _safe_duration_ns(value: Any, default_us: float = 1.0) -> int:
     return int(ns)
 
 
-@plugins.register_adapter("chakra_host", version="1.5")
+@plugins.register_adapter("chakra_host", version="1.6")
 class ChakraHostAdapter:
     """Reads host execution trace JSON files.
 
-    Op classes and collective types are inferred from the node names.
+    Op classes and collective types are inferred from the node names. A trace
+    from PyTorch's ExecutionTraceObserver records each op's enclosing op, not
+    its dependencies, so its ops are chained in the order they started, which
+    assumes a rank's threads do not run ops at the same time. Each op weighs
+    its own time, from the Kineto durations ``cta profile chakra`` adds, or
+    has a null duration without them.
 
     Attributes:
         format_name: The registered trace format name, ``"chakra_host"``.
@@ -487,7 +562,7 @@ class ChakraHostAdapter:
     """
 
     format_name = "chakra_host"
-    version = "1.5"
+    version = "1.6"
 
     def detect(self, path: pathlib.Path) -> bool:
         """Checks whether a file is a host execution trace JSON file.
@@ -535,7 +610,7 @@ class ChakraHostAdapter:
         n_name: list[str] = []
         n_op_class: list[str] = []
         n_comm_type: list[str] = []
-        n_dur: list[int] = []
+        n_dur: list[int | None] = []
         n_size: list[int] = []
         n_src: list[int] = []
         n_dst: list[int] = []
@@ -552,12 +627,19 @@ class ChakraHostAdapter:
             rank = common.infer_rank(path, positions[path])
             payload = orjson.loads(path.read_bytes())
             first = len(n_id)
-            for node in payload.get("nodes", ()):
+            observer = _observer_ops(payload)
+            for node in (
+                payload.get("nodes", ()) if observer is None else observer[0]
+            ):
                 node_id = _safe_int(node["id"], 0)
                 name = str(node.get("name", ""))
                 op_class, comm_type = _classify_host_op(name)
-                raw_dur = node.get("dur_us", node.get("duration_micros"))
-                duration_ns = max(0, _safe_duration_ns(raw_dur, default_us=1.0))
+                duration_ns: int | None
+                if observer is None:
+                    raw_dur = node.get("dur_us", node.get("duration_micros"))
+                    duration_ns = _safe_duration_ns(raw_dur, default_us=1.0)
+                else:
+                    duration_ns = observer[1][node_id]
                 raw_bytes = node.get("comm_bytes", node.get("tensor_bytes"))
                 if raw_bytes is None and op_class.startswith("comm_"):
                     # PyTorch records sizes only in the tensor arguments.
@@ -595,6 +677,13 @@ class ChakraHostAdapter:
                 n_tag.append(message_tag)
                 n_pg.append(str(node.get("pg_name", "") or ""))
 
+                if observer is not None:
+                    if len(n_id) - 1 > first:
+                        e_rank.append(rank)
+                        e_src.append(n_id[-2])
+                        e_dst.append(node_id)
+                        e_kind.append("ctrl")
+                    continue
                 ctrl_deps = node.get("ctrl_deps") or ()
                 if isinstance(ctrl_deps, int):
                     ctrl_deps = (ctrl_deps,)
@@ -627,7 +716,7 @@ class ChakraHostAdapter:
                     "name": pl.Series(n_name, dtype=pl.String),
                     "op_class": pl.Series(n_op_class, dtype=pl.String),
                     "comm_type": pl.Series(n_comm_type, dtype=pl.String),
-                    "duration_ns": np.asarray(n_dur, dtype=np.uint64),
+                    "duration_ns": pl.Series(n_dur, dtype=pl.UInt64),
                     "size_bytes": np.asarray(n_size, dtype=np.uint64),
                     "src_rank": np.asarray(n_src, dtype=np.int32),
                     "dst_rank": np.asarray(n_dst, dtype=np.int32),

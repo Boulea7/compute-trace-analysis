@@ -521,6 +521,79 @@ def test_perf_script_header_and_frame_lookalikes() -> None:
     assert trace["__schedule"]["samples"] == 1
 
 
+def test_chakra_times_the_host_trace_ops_with_kineto(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx = _ctx(tmp_path / "chakra")
+    calls: list[str] = []
+
+    class _FakeObserver:
+        def __init__(self) -> None:
+            self.path = pathlib.Path()
+
+        def register_callback(self, path: str) -> None:
+            self.path = pathlib.Path(path)
+
+        def start(self) -> None:
+            calls.append("et start")
+
+        def stop(self) -> None:
+            calls.append("et stop")
+
+        def unregister_callback(self) -> None:
+            chakra_fixture.write_observer_trace(self.path, op_times=False)
+
+    class _FakeKineto:
+        def __init__(self, **kwargs: Any) -> None:
+            calls.append(f"kineto {kwargs['activities']}")
+
+        def __enter__(self) -> None:
+            calls.append("kineto start")
+
+        def __exit__(self, *args: Any) -> None:
+            calls.append("kineto stop")
+
+        def export_chrome_trace(self, path: str) -> None:
+            events = [
+                {
+                    "cat": "cpu_op",
+                    "name": "op",
+                    "dur": dur_us,
+                    "args": {"Record function id": rf_id},
+                }
+                for rf_id, dur_us in ((10, 100), (11, 30), (12, 20), (13, 50))
+            ]
+            events.append({"cat": "cpu_op", "name": "untraced", "dur": 9})
+            pathlib.Path(path).write_text(json.dumps({"traceEvents": events}))
+
+    class _FakeActivity:
+        CPU = "cpu"
+
+    fake_torch_prof = types.ModuleType("torch.profiler")
+    fake_torch_prof.__dict__.update(
+        {
+            "ExecutionTraceObserver": _FakeObserver,
+            "profile": _FakeKineto,
+            "ProfilerActivity": _FakeActivity,
+        }
+    )
+    monkeypatch.setitem(sys.modules, "torch.profiler", fake_torch_prof)
+
+    profiler = chakra_prof.ChakraProfiler()
+    profiler.stop(profiler.start(ctx), ctx)
+    nodes = profiler.convert(ctx)["nodes"]
+    assert isinstance(nodes, pathlib.Path)
+    durations = pl.read_parquet(nodes)["duration_ns"].to_list()
+    assert calls == [
+        "et start",
+        "kineto ['cpu']",
+        "kineto start",
+        "kineto stop",
+        "et stop",
+    ]
+    assert durations == [50_000, 30_000, 20_000, 50_000, 0, 0]
+
+
 def test_kineto_jax_chakra_lifecycle_and_conversion(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The `critical_path` aspect gave meaningless times for PyTorch host traces from `cta profile chakra`. PyTorch's ExecutionTraceObserver records no durations, so every op weighed 1 us, and its `ctrl_deps` name the op an op runs inside, not one it waits for, so the graph was the call tree and `critical_path_us` came out as the nesting depth. `cta profile chakra` now runs a CPU-only Kineto profile alongside and adds each op's duration to the host trace as `cta_op_times`. The adapter chains a rank's ops in the order they started and weighs each by its own time, without the ops inside it, so `critical_path_us` is the rank's host busy time and `rank_skew` no longer counts nested time twice. The process and thread entries are no longer nodes. A host trace without those durations now has null `duration_ns`: `critical_path` then reports only the graph's size and depth, and `rank_skew` leaves out its compute metrics. Chakra host traces that carry their own `dur_us` and dependencies are read as before. The chakra profiler is now version 1.1 and the `chakra_host` adapter version 1.6, which refreshes cached tables (#21).
+
 - The `critical_path` aspect gave `dag_depth` the unit `hops`, but it counts nodes, so a graph of one node has depth 1. The unit is now `nodes` (#21).
 
 - Nullable integer id columns in the execution-graph tables went through float64 on the way to NumPy, so ids were read as float bit patterns and dependency edges stopped matching. Edge rows with a null `rank`, `src_id` or `dst_id` are now left out, a node with a null `rank` or `node_id` raises `ValueError`, a send or receive with a null `src_rank`, `dst_rank` or `message_tag` is not linked, and a null `size_bytes` counts as 0 (#21).

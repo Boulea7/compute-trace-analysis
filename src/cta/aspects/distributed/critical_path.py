@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import pathlib
 
+import polars as pl
+
 from cta import models
 from cta import plugins
 from cta.analysis import dag
@@ -43,6 +45,9 @@ class CriticalPathAspect(plugins.Aspect):
             config: Comparison settings; only the significance level is
                 used.
 
+        A trace without durations, such as a PyTorch host trace captured
+        without Kineto, gives only the graph's size and depth.
+
         Returns:
             Summary metrics plus the critical path's compute and
             exposed-communication shares as scalars.
@@ -65,7 +70,18 @@ class CriticalPathAspect(plugins.Aspect):
             }
             for table_paths in tables[group.group_id]:
                 nodes, edges, _ = graph_tables.read_graph_tables(table_paths)
+                missing = nodes["duration_ns"].null_count()
+                timed = nodes.height == 0 or missing < nodes.height
+                if not timed:
+                    nodes = nodes.with_columns(
+                        pl.col("duration_ns").fill_null(0)
+                    )
                 dag_stats = dag.solve_distributed_dag(nodes, edges)
+                metric_values["dag_depth"].append(float(dag_stats.dag_depth))
+                metric_values["num_nodes"].append(float(dag_stats.num_nodes))
+                metric_values["num_edges"].append(float(dag_stats.num_edges))
+                if not timed:
+                    continue
                 metric_values["critical_path_us"].append(
                     dag_stats.critical_path_ns / 1e3
                 )
@@ -78,9 +94,6 @@ class CriticalPathAspect(plugins.Aspect):
                 metric_values["cp_comm_mb"].append(
                     dag_stats.cp_comm_bytes / 1e6
                 )
-                metric_values["dag_depth"].append(float(dag_stats.dag_depth))
-                metric_values["num_nodes"].append(float(dag_stats.num_nodes))
-                metric_values["num_edges"].append(float(dag_stats.num_edges))
                 metric_values["mean_slack_us"].append(
                     dag_stats.mean_slack_ns / 1e3
                 )
@@ -88,6 +101,8 @@ class CriticalPathAspect(plugins.Aspect):
                     dag_stats.zero_slack_ratio * 100.0
                 )
             trials.append(metric_values)
+            if not metric_values["cp_compute_us"]:
+                continue
             compute_us = sum(metric_values["cp_compute_us"])
             exposed_comm_us = sum(metric_values["cp_exposed_comm_us"])
             cp_total_us = (compute_us + exposed_comm_us) or 1.0
