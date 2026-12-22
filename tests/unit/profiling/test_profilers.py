@@ -882,3 +882,18 @@ def test_kineto_marks_a_step_only_when_torch_does_not(
         pass
     assert ranges == marked
     assert len(steps) == 1
+
+
+def test_tag_rank_reads_a_table_in_a_bracketed_directory(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("RANK", "1")
+    monkeypatch.setenv("WORLD_SIZE", "2")
+    for name, value in (("run[1]", 1), ("run1", 2)):
+        (tmp_path / name).mkdir()
+        pl.DataFrame({"rank": [0], "x": [value]}).write_parquet(
+            tmp_path / name / "steps.parquet"
+        )
+    tagged = base.tag_rank({"steps": tmp_path / "run[1]" / "steps.parquet"})
+    assert isinstance(tagged["steps"], pl.DataFrame)
+    assert tagged["steps"].rows() == [(1, 1)]

@@ -113,7 +113,7 @@ class _MockAspect:
             exposed_comm: list[float] = []
             compute: list[float] = []
             for table_paths in tables[group.group_id]:
-                metrics = pl.read_parquet(table_paths["mock_trace.metrics"])
+                metrics = cache.read_table(table_paths["mock_trace.metrics"])
                 latency_ms = metrics["latency_ms"].cast(pl.Float64).sum()
                 latencies_ms.append(float(latency_ms))
                 exposed_comm.append(
@@ -682,3 +682,53 @@ def test_null_changes_export_cleanly(tmp_path: pathlib.Path) -> None:
     console = rich_console.Console(record=True, width=200)
     terminal.render_terminal_report(report, console=console)
     assert "sparse_ms" in console.export_text()
+
+
+@pytest.mark.parametrize("cache_name", ["cache[/v1]", "cache[1]", "cache*"])
+def test_warm_cache_works_in_a_directory_named_like_a_glob(
+    tmp_path: pathlib.Path, cache_name: str
+) -> None:
+    run_dir = tmp_path / "run"
+    _write_mock_run(run_dir, [100.0])
+    trace_path = run_dir / "t0.mocktrace"
+    reports = [
+        cta.analyze(trace_path, cache_dir=tmp_path / name)
+        for name in ("cache1", cache_name, cache_name)
+    ]
+    summaries = [report.to_polars("mock_perf") for report in reports]
+    assert summaries[1].equals(summaries[0])
+    assert summaries[2].equals(summaries[0])
+
+    info = cta.inspect_trace(trace_path, cache_dir=tmp_path / cache_name)
+    metrics = info["formats"]["mock_trace"]["tables"]["metrics"]
+    assert metrics["rows"] == 1
+    assert "latency_ms" in metrics["columns"]
+
+
+@pytest.mark.parametrize("trial", ["runs/t0.mocktrace", "runs/*.mocktrace"])
+def test_manifest_directory_is_not_read_as_a_glob(
+    tmp_path: pathlib.Path, trial: str
+) -> None:
+    for name in ("sweep[1]", "sweep1"):
+        _write_mock_run(tmp_path / name / "runs", [100.0])
+    manifest_path = tmp_path / "sweep[1]" / "manifest.json"
+    manifest_path.write_text(
+        json.dumps({"groups": [{"label": "a", "path": trial}]})
+    )
+    groups, _ = cta.load_manifest(manifest_path)
+    (artifact,) = groups[0].trials[0].artifacts.values()
+    expected = tmp_path / "sweep[1]" / "runs" / "t0.mocktrace"
+    assert artifact.paths == (expected.resolve(),)
+
+
+def test_manifest_reports_a_missing_trial_in_a_bracketed_directory(
+    tmp_path: pathlib.Path,
+) -> None:
+    _write_mock_run(tmp_path / "sweep1" / "runs", [100.0])
+    manifest_path = tmp_path / "sweep[1]" / "manifest.json"
+    manifest_path.parent.mkdir()
+    manifest_path.write_text(
+        json.dumps({"groups": [{"path": "runs/t0.mocktrace"}]})
+    )
+    with pytest.raises(FileNotFoundError, match=r"sweep\[1\]/runs/t0"):
+        cta.load_manifest(manifest_path)

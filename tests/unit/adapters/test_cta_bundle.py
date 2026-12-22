@@ -378,3 +378,49 @@ def test_referenced_paths_lists_every_manifest_table(
     paths = cta_reader.CtaBundleAdapter().referenced_paths(artifact)
     assert paths
     assert all(path.parent == (bundle_a / "tables").resolve() for path in paths)
+
+
+@pytest.mark.parametrize(
+    ("directory", "glob_match"),
+    [("run[/v1]", "run"), ("run[1]", "run1"), ("run*", "run_b")],
+)
+def test_multi_manifest_ingest_takes_table_paths_literally(
+    tmp_path: pathlib.Path, directory: str, glob_match: str
+) -> None:
+    for name, value in ((directory, 1), (glob_match, 10)):
+        for rank in range(2):
+            rank_dir = tmp_path / name / f"rank{rank}"
+            rank_dir.mkdir(parents=True)
+            pl.DataFrame({"x": [value + rank]}).write_parquet(
+                rank_dir / "steps.parquet"
+            )
+            (rank_dir / cta_reader.MANIFEST_NAME).write_text(
+                json.dumps(
+                    {
+                        "cta_profile_version": 1,
+                        "tables": {"steps": "steps.parquet"},
+                    }
+                ),
+                encoding="utf-8",
+            )
+    artifact = discovery.resolve_bundle(tmp_path / directory).artifacts["cta"]
+    tables = cta_reader.CtaBundleAdapter().ingest(artifact, tmp_path / "out")
+    assert pl.read_parquet(tables["steps"])["x"].to_list() == [1, 2]
+
+
+@pytest.mark.parametrize("cache_name", ["cache[/v1]", "cache[1]", "cache*"])
+def test_plot_sources_do_not_depend_on_the_cache_directory_name(
+    tmp_path: pathlib.Path, cache_name: str
+) -> None:
+    traces = tmp_path / "traces"
+    traces.mkdir()
+    nsys_fixture.write_sqlite(traces / "trace.sqlite")
+    jtop_fixture.write_trace(traces / "power.json")
+    frames = {}
+    for name in ("cache1", cache_name):
+        report = cta.analyze(traces, cache_dir=tmp_path / name)
+        ctx = viz_context.DataContext(report)
+        frames[name] = {source: ctx.frame(source) for source in ctx.available()}
+    assert frames[cache_name].keys() == frames["cache1"].keys()
+    for source, frame in frames["cache1"].items():
+        assert frames[cache_name][source].equals(frame), source

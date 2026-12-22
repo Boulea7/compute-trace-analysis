@@ -59,7 +59,9 @@ def tag_rank(tables: Mapping[str, TableOutput]) -> dict[str, TableOutput]:
     tagged: dict[str, TableOutput] = {}
     for name, value in tables.items():
         frame = (
-            value if isinstance(value, pl.DataFrame) else pl.read_parquet(value)
+            value
+            if isinstance(value, pl.DataFrame)
+            else pl.read_parquet(value, glob=False)
         )
         if "rank" in frame.columns and (frame["rank"] == 0).all():
             frame = frame.with_columns(

@@ -306,7 +306,8 @@ def _trial_tables(
     for source, candidate_keys in _UNSLICED_TABLES:
         for table_key in candidate_keys:
             if table_key in table_paths:
-                yield source, pl.read_parquet(table_paths[table_key])
+                table = pl.read_parquet(table_paths[table_key], glob=False)
+                yield source, table
                 break
 
 
@@ -333,10 +334,12 @@ def _trace_format_tables(
     """
     from cta.analysis import step_slicing
 
-    steps_raw = pl.read_parquet(table_paths[f"{trace_format}.steps"])
+    steps_raw = pl.read_parquet(
+        table_paths[f"{trace_format}.steps"], glob=False
+    )
     kernels_key = f"{trace_format}.kernels"
     kernels_raw = (
-        pl.read_parquet(table_paths[kernels_key])
+        pl.read_parquet(table_paths[kernels_key], glob=False)
         if kernels_key in table_paths
         else pl.DataFrame()
     )
@@ -354,12 +357,12 @@ def _trace_format_tables(
     yield "kernels", kernels
     runtime_key = f"{trace_format}.runtime"
     if runtime_key in table_paths:
-        yield "runtime", pl.read_parquet(table_paths[runtime_key])
+        yield "runtime", pl.read_parquet(table_paths[runtime_key], glob=False)
     for source in ("network_ops", "runtime_calls"):
         key = f"{trace_format}.{source}"
         if key not in table_paths:
             continue
-        raw_calls = pl.read_parquet(table_paths[key])
+        raw_calls = pl.read_parquet(table_paths[key], glob=False)
         if source == "network_ops":
             calls = step_slicing.slice_network_ops(steps_raw, raw_calls, config)
         else:
@@ -372,13 +375,13 @@ def _trace_format_tables(
     gpu_metrics_key = f"{trace_format}.gpu_metrics"
     if gpu_metrics_key in table_paths:
         gpu_metrics = step_slicing.gpu_metrics_in_steps(
-            pl.read_parquet(table_paths[gpu_metrics_key]), steps
+            pl.read_parquet(table_paths[gpu_metrics_key], glob=False), steps
         )
         if gpu_metrics.height:
             yield "gpu_metrics", _with_sample_times(gpu_metrics, origins)
     osrt_key = f"{trace_format}.osrt"
     if osrt_key in table_paths:
-        yield "osrt", pl.read_parquet(table_paths[osrt_key])
+        yield "osrt", pl.read_parquet(table_paths[osrt_key], glob=False)
 
 
 def _with_step_index(steps: pl.DataFrame) -> pl.DataFrame:

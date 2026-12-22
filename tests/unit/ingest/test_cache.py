@@ -280,3 +280,21 @@ def test_staged_meta_is_never_counted_as_an_entry(
     store.get_or_ingest(_artifact(), _WritingAdapter())
     assert counts == [0, 0]
     assert store.status()["entries"] == 1
+
+
+@pytest.mark.parametrize(
+    ("directory", "glob_match"),
+    [("run[/v1]", "run"), ("run[1]", "run1"), ("run*", "run_b")],
+)
+def test_read_table_takes_the_path_literally(
+    tmp_path: pathlib.Path, directory: str, glob_match: str
+) -> None:
+    for name, value in ((directory, 1), (glob_match, 2)):
+        (tmp_path / name).mkdir(parents=True)
+        pl.DataFrame({"x": [value]}).write_parquet(
+            tmp_path / name / "demo.parquet"
+        )
+    path = tmp_path / directory / "demo.parquet"
+    assert cache.read_table(path)["x"].to_list() == [1]
+    with cache.table_session():
+        assert cache.read_table(path)["x"].to_list() == [1]
