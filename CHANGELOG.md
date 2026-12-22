@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The `plot` command used to interpret bracketed figure paths and skip reasons as Rich markup, which could interrupt plotting or drop parts of the message. Paths and skip reasons now print literally (#115).
+
 - The `analyze` and `compare` commands used to crash or omit parts of exported paths containing Rich markup. Export paths now print literally, including brackets, without changing the report format (#114).
 
 - Terminal reports used to interpret bracketed labels and model names as Rich markup, which could crash report rendering. Report text now prints literally while keeping the existing colors. Table titles now show the aspect name in brackets, which Rich used to drop as a tag (#38).

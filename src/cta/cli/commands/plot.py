@@ -5,6 +5,7 @@ from __future__ import annotations
 import pathlib
 from typing import Annotated
 
+from rich import markup as rich_markup
 from rich import table
 import typer
 
@@ -266,12 +267,14 @@ def plot_command(
                 if is_explicit:
                     raise
                 output.console.print(
-                    f"[dim]  skipped {plot_kind.name}: {exc}[/dim]"
+                    f"[dim]  skipped {rich_markup.escape(plot_kind.name)}: "
+                    f"{rich_markup.escape(str(exc))}[/dim]"
                 )
                 continue
             drawn_count += 1
             output.console.print(
-                f"[green]✓ Saved figure:[/green] {figure_path}"
+                f"[green]✓ Saved figure:[/green] "
+                f"{rich_markup.escape(str(figure_path))}"
             )
         if not drawn_count:
             raise ValueError("no plot could be drawn for these traces")
