@@ -91,7 +91,10 @@ def render_terminal_report(
         if summary.is_empty():
             continue
         summary_table = table.Table(
-            title=text.Text(f"{aspect.title} [{aspect.name}]"), show_lines=False
+            title=text.Text(
+                f"{aspect.title} [{aspect.name}]", style="table.title"
+            ),
+            show_lines=False,
         )
         visible_columns = [
             column

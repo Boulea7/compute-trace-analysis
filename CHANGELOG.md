@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Terminal reports used to interpret bracketed labels and model names as Rich markup, which could crash report rendering. Report text now prints literally while keeping the existing colors (#38).
+- Terminal reports used to interpret bracketed labels and model names as Rich markup, which could crash report rendering. Report text now prints literally while keeping the existing colors. Table titles now show the aspect name in brackets, which Rich used to drop as a tag (#38).
 
 - The `critical_path` aspect counted a point-to-point transfer twice in `cp_comm_mb` when both its send and its receive were on the critical path, since each end adds its full size, so a 10 MB send reported 20 MB. On a real 2-rank NCCL capture of four 16 MiB sends, it reported 83.9 MB instead of 67.1 MB. A transfer now counts once, whether one or both of its ends are on the path. A receive that has no matching send in the trace still counts its own bytes. `DagGraph` has a new `matched_send` field after `size_bytes`, and the Cython `solve_dag` takes it as a new argument. `tests/real_traces.json` adds that 2-rank capture, made with `scripts/e2e/p2p.py` (#22).
 

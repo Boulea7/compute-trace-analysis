@@ -60,7 +60,10 @@ def test_report_preserves_bracketed_text_and_intentional_styles() -> None:
     assert "\x1b[1;36mrun[/v1]\x1b[0m" in output
     assert "\x1b[1;36mrun[red]\x1b[0m" in output
     assert "\x1b[33m• Regime shifted [/yellow]\x1b[0m" in output
-    assert "Kernel [bold] timings [kernels[/gpu]]" in output
+    assert re.search(
+        r"\x1b\[3m *Kernel \[bold\] timings \[kernels\[/gpu\]\] *\x1b\[0m",
+        output,
+    )
     assert "base[red]_ms" in output
     assert "ForeignNode[/model/conv]" in output
     assert re.search(r"\x1b\[31m *\+20\.00%\x1b\[0m", output)
