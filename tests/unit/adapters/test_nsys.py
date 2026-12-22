@@ -7,6 +7,7 @@ captures from GPU nodes check per-rank, multi-GPU and GPU-metrics reports.
 
 from __future__ import annotations
 
+import contextlib
 import pathlib
 import sqlite3
 import warnings
@@ -17,6 +18,7 @@ import pytest
 from cta import models
 from cta import plugins
 from cta.adapters.nsys import reader
+from tests._fixtures import nsys as nsys_fixture
 
 REAL_DATA_DIR = pathlib.Path(__file__).resolve().parents[2] / "data_real"
 
@@ -359,3 +361,29 @@ def test_processes_with_their_own_gpus_are_ranks(
     assert calls.height == kernels.height
     assert sorted(set(calls["rank"])) == sorted(ranks)
     assert kernels["step"].is_between(0, 2).all()
+
+
+@pytest.mark.parametrize("name", ["run#1", "run?1", "run%20x"])
+@pytest.mark.parametrize("in_directory", [True, False])
+def test_uri_characters_in_the_path_are_literal(
+    tmp_path: pathlib.Path, name: str, in_directory: bool
+) -> None:
+    traces = tmp_path / "traces"
+    db_path = traces / (f"{name}/t" if in_directory else name)
+    db_path = db_path.with_name(f"{db_path.name}.sqlite")
+    nsys_fixture.write_sqlite(db_path, legacy_gpu_metrics=True)
+    with contextlib.closing(sqlite3.connect(db_path)) as connection:
+        connection.executescript(
+            """
+            CREATE TABLE UCP_SUBMIT_EVENTS (
+                start INTEGER, end INTEGER, textId INTEGER, packedSize INTEGER);
+            INSERT INTO StringIds VALUES (99, 'ucp_tag_send_nbx');
+            INSERT INTO UCP_SUBMIT_EVENTS VALUES (1000000, 1000500, 99, 4096);
+            """
+        )
+    before = sorted(traces.rglob("*"))
+    assert reader.NsysAdapter().detect(db_path)
+    tables = _ingest([db_path], tmp_path / "out")
+    assert tables["gpu_metrics"].height == 6
+    assert tables["network_ops"].filter(pl.col("api") == "ucx").height == 1
+    assert sorted(traces.rglob("*")) == before

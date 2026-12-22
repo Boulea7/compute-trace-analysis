@@ -521,8 +521,7 @@ def _ingest_report(db_path: pathlib.Path, rank: int) -> dict[str, pl.DataFrame]:
         ``network_ops`` and ``runtime_calls`` frames, by table name.
     """
     columns = _parser.read_nsys(str(db_path))
-    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-    try:
+    with contextlib.closing(_parser.open_read_only(str(db_path))) as conn:
         tables = _list_tables(conn)
         runtime = _summary_frame(columns["runtime"], table_schemas.RUNTIME)
         osrt = _summary_frame(columns["osrt"], table_schemas.OSRT)
@@ -531,8 +530,6 @@ def _ingest_report(db_path: pathlib.Path, rank: int) -> dict[str, pl.DataFrame]:
             if columns["has_metrics"]
             else _text_gpu_metrics(conn, tables)
         ).with_columns(pl.lit(rank, dtype=pl.Int32).alias("rank"))
-    finally:
-        conn.close()
 
     ranks = _rank_processes(columns)
     parts = [
@@ -624,9 +621,7 @@ def _ingest_process(
         ),
         table_schemas.STEPS,
     )
-    with contextlib.closing(
-        sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-    ) as host_conn:
+    with contextlib.closing(_parser.open_read_only(str(db_path))) as host_conn:
         host_ops = network_ops.host_network_ops(
             host_conn, tables, rank, steps, process
         )
@@ -682,10 +677,10 @@ class NsysAdapter:
             return True
         if suffix == ".sqlite":
             try:
-                with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as conn:
+                with _parser.open_read_only(str(path)) as conn:
                     tables = _list_tables(conn)
                 return bool(tables & _NSYS_MARKER_TABLES)
-            except sqlite3.Error:
+            except (sqlite3.Error, RuntimeError):
                 return False
         return False
 

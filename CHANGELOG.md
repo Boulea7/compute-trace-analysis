@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- An Nsight Systems export with `#`, `?` or an escape such as `%20` in its path was not recognized in a directory, and naming the file itself failed too. With `#` or `?`, CTA opened the path cut off at that character, which created an empty database there. Such paths now work (#45).
+
 - A manifest in a directory such as `sweep[1]` could not use a glob for its trials, and could pick up the traces of a sibling `sweep1`. Only the trial path is read as a glob now, not the manifest's own directory (#120).
 
 - A directory of per-rank CTA bundles with brackets in its name, such as `multi[red]x`, used to fail with a Polars `ComputeError`, and one such as `run[1]` or `run*` could take in the tables of a similarly named directory. Each table is now read from its exact path. The CTA bundle adapter's version is now 1.1, so bundles are ingested again once (#120).

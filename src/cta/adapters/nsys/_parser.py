@@ -21,8 +21,18 @@ _MEMCPY_NAMES: dict[int, str] = {
 }
 
 
-def _open_ro(path: str) -> sqlite3.Connection:
-    """Opens a SQLite database read-only with tuned cache pragmas."""
+def open_read_only(path: str) -> sqlite3.Connection:
+    """Opens a SQLite database read-only with tuned cache pragmas.
+
+    Args:
+        path: The database file. Any character is allowed in it.
+
+    Returns:
+        The open connection, which the caller closes.
+
+    Raises:
+        RuntimeError: The file does not exist or is not a SQLite database.
+    """
     if not os.path.exists(path):
         raise RuntimeError(f"cannot open {path}")
     uri = f"file:{url_request.pathname2url(os.path.abspath(path))}?mode=ro"
@@ -113,7 +123,7 @@ def _read_events(
     correlations: list[int | None] = []
     processes = array.array("q")
 
-    conn = _open_ro(path)
+    conn = open_read_only(path)
     try:
         if "CUPTI_ACTIVITY_KIND_KERNEL" in tables:
             cols = _columns_of(conn, "CUPTI_ACTIVITY_KIND_KERNEL")
@@ -257,7 +267,7 @@ def _read_launches(
     launches: dict[tuple[int, int], tuple[int, int]] = {}
     if "CUPTI_ACTIVITY_KIND_RUNTIME" not in tables:
         return launches
-    conn = _open_ro(path)
+    conn = open_read_only(path)
     try:
         cols = _columns_of(conn, "CUPTI_ACTIVITY_KIND_RUNTIME")
         if "correlationId" not in cols or "globalTid" not in cols:
@@ -299,7 +309,7 @@ def _read_runtime_calls(
             "thread": np.empty(0, dtype=np.int64),
             "correlation": np.empty(0, dtype=np.int64),
         }
-    conn = _open_ro(path)
+    conn = open_read_only(path)
     name_map: dict[str, int] = {}
     names: list[str] = []
     name_codes = array.array("i")
@@ -365,7 +375,7 @@ def _read_nvtx(
             np.empty(0, dtype=np.int64),
             np.empty(0, dtype=np.int64),
         )
-    conn = _open_ro(path)
+    conn = open_read_only(path)
     text_map: dict[str, int] = {}
     texts: list[str] = []
     codes = array.array("i")
@@ -434,7 +444,7 @@ def _read_metrics(
             np.empty(0, dtype=np.int64),
             np.empty(0, dtype=np.float64),
         )
-    conn = _open_ro(path)
+    conn = open_read_only(path)
     name_map: dict[str, int] = {}
     names: list[str] = []
     codes = array.array("i")
@@ -489,7 +499,7 @@ def _read_summary(path: str, tables: set[str], table: str) -> dict[str, Any]:
             "duration_ns": np.empty(0, dtype=np.int64),
             "calls": np.empty(0, dtype=np.int64),
         }
-    conn = _open_ro(path)
+    conn = open_read_only(path)
     names: list[str] = []
     durations: list[int] = []
     calls: list[int] = []
@@ -514,7 +524,7 @@ def _read_summary(path: str, tables: set[str], table: str) -> dict[str, Any]:
 
 def read_nsys(path: str) -> dict[str, Any]:
     """Reads an Nsight Systems SQLite export into dictionary-coded columns."""
-    conn = _open_ro(path)
+    conn = open_read_only(path)
     try:
         tables = _list_tables(conn)
         string_ids = _load_string_ids(conn, tables)
