@@ -7,6 +7,7 @@ from typing import Annotated
 
 import orjson
 from rich import table
+from rich import text
 import typer
 
 from cta.cli import output
@@ -37,25 +38,41 @@ def _emit_profile_result(result: object, output_format: str) -> None:
 
     import polars as pl
 
-    summary = table.Table(title=f"CTA Profile Bundle: {result.bundle.label}")
+    summary = table.Table(
+        title=text.Text(
+            f"CTA Profile Bundle: {result.bundle.label}", style="table.title"
+        )
+    )
     summary.add_column("table")
     summary.add_column("rows", justify="right")
     summary.add_column("path")
     for name, table_path in sorted(result.tables.items()):
         rows = int(
-            pl.scan_parquet(table_path).select(pl.len()).collect().item()
+            pl.scan_parquet(table_path, glob=False)
+            .select(pl.len())
+            .collect()
+            .item()
         )
-        summary.add_row(name, str(rows), str(table_path))
+        summary.add_row(text.Text(name), str(rows), text.Text(str(table_path)))
+    profilers = result.profiler
+    if result.sidecar:
+        profilers += f" + {result.sidecar}"
     output.console.print(
-        f"[green]✓ Captured with {result.profiler}"
-        + (f" + {result.sidecar}" if result.sidecar else "")
-        + f" in {result.duration_s:.3f}s:[/green] {result.bundle_dir}"
+        text.Text.assemble(
+            (
+                f"✓ Captured with {profilers} in {result.duration_s:.3f}s:",
+                "green",
+            ),
+            f" {result.bundle_dir}",
+        )
     )
     output.console.print(summary)
     if result.raw_paths:
         output.console.print(
-            f"Raw files kept under {result.bundle_dir / 'raw'} "
-            f"({len(result.raw_paths)} file(s))."
+            text.Text(
+                f"Raw files kept under {result.bundle_dir / 'raw'} "
+                f"({len(result.raw_paths)} file(s))."
+            )
         )
 
 

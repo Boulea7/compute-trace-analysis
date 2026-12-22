@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A bracketed bundle label such as `run[/v1]` could crash `cta profile`, while a label such as `[red]` could disappear from the table title. Labels and output paths now print literally. Row counts also use exact Parquet paths, so adapter-backed profilers such as Kineto can write bundles to bracketed directories (#116).
+
 - The `plot` command used to interpret bracketed figure paths and skip reasons as Rich markup, which could interrupt plotting or drop parts of the message. Paths and skip reasons now print literally (#115).
 
 - The `analyze` and `compare` commands used to crash or omit parts of exported paths containing Rich markup. Export paths now print literally, including brackets, without changing the report format (#114).

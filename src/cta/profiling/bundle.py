@@ -56,7 +56,9 @@ def _to_yaml_safe(value: Any) -> Any:
 
 def _parquet_row_count(path: pathlib.Path) -> int:
     """Returns the row count of a Parquet file without loading columns."""
-    return int(pl.scan_parquet(path).select(pl.len()).collect().item())
+    return int(
+        pl.scan_parquet(path, glob=False).select(pl.len()).collect().item()
+    )
 
 
 def resolve_out_dir(
