@@ -31,12 +31,26 @@ def test_cta_list_displays_profilers() -> None:
         assert name in res.output
 
 
-@pytest.mark.parametrize("directory", ["profile", "profile[/out]"])
+@pytest.mark.parametrize(
+    ("directory", "label"),
+    [
+        ("profile", "run[/v1]"),
+        ("profile[/out]", "run[/v1]"),
+        ("profile", "[red]"),
+    ],
+)
 def test_cta_profile_rich_preserves_brackets_in_label_and_paths(
-    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, directory: str
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    directory: str,
+    label: str,
 ) -> None:
     console = rich_console.Console(
-        record=True, width=240, force_terminal=True, color_system="standard"
+        record=True,
+        width=240,
+        height=25,
+        force_terminal=True,
+        color_system="standard",
     )
     monkeypatch.setattr(output, "console", console)
     out_dir = tmp_path / directory
@@ -46,7 +60,7 @@ def test_cta_profile_rich_preserves_brackets_in_label_and_paths(
             "profile",
             "cprofile",
             "--label",
-            "run[/v1]",
+            label,
             "--out-dir",
             str(out_dir),
             "--keep-raw",
@@ -60,7 +74,7 @@ def test_cta_profile_rich_preserves_brackets_in_label_and_paths(
     assert result.exit_code == 0, result.exception
     styled_lines = console.export_text(styles=True, clear=False).splitlines()
     assert any(
-        line.startswith("\x1b[3m") and "CTA Profile Bundle: run[/v1]" in line
+        line.startswith("\x1b[3m") and f"CTA Profile Bundle: {label}" in line
         for line in styled_lines
     )
     rendered = console.export_text()
@@ -68,7 +82,7 @@ def test_cta_profile_rich_preserves_brackets_in_label_and_paths(
     assert str(out_dir / "tables" / "cpu_functions.parquet") in rendered
     bundle = out_dir / "bundle.yaml"
     assert bundle.is_file()
-    assert "run[/v1]" in bundle.read_text(encoding="utf-8")
+    assert label in bundle.read_text(encoding="utf-8")
 
 
 def test_cta_profile_cprofile_inspect_analyze_compare(
