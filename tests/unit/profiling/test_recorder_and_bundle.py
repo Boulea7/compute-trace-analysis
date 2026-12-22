@@ -5,6 +5,7 @@ from __future__ import annotations
 import pathlib
 import sys
 
+import orjson
 import polars as pl
 import pytest
 import yaml
@@ -251,3 +252,29 @@ def test_writer_rejects_table_names_that_are_paths(
             keep_raw=False,
         )
     assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("directory", ["prof[/v1]", "prof[red]x"])
+def test_bundle_counts_parquet_rows_in_a_bracketed_directory(
+    tmp_path: pathlib.Path, directory: str
+) -> None:
+    source = tmp_path / "source.parquet"
+    pl.DataFrame({"name": ["a", "b"]}).write_parquet(source)
+    out_dir = tmp_path / directory
+    written, _, _ = bundle_mod.write_canonical_bundle(
+        out_dir,
+        {"kernels": source},
+        label="run",
+        profiler="kineto",
+        sidecar=None,
+        command=None,
+        duration_s=1.0,
+        options={},
+        profiler_args=(),
+        metadata=None,
+        raw_dir=tmp_path / "raw",
+        keep_raw=False,
+    )
+    manifest = orjson.loads((out_dir / cta_reader.MANIFEST_NAME).read_bytes())
+    assert written["kernels"].is_file()
+    assert manifest["tables"]["kernels"]["rows"] == 2
