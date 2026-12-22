@@ -16,9 +16,11 @@ import warnings
 import polars as pl
 import pytest
 
+import cta
 from cta import models
 from cta import plugins
 from cta.adapters.nsys import reader
+from cta.viz import context as viz_context
 from tests._fixtures import nsys as nsys_fixture
 
 REAL_DATA_DIR = pathlib.Path(__file__).resolve().parents[2] / "data_real"
@@ -517,3 +519,37 @@ def test_range_that_is_not_a_step_is_a_scope_of_its_step(
     tables = _ingest([db_path], tmp_path / "out")
     assert tables["steps"]["step"].to_list() == [5]
     assert tables["kernels"].select("step", "scope").rows() == [(5, inner)]
+
+
+@pytest.mark.parametrize("marker", [None, "writer_0"])
+def test_trace_without_step_markers_is_all_step_zero(
+    tmp_path: pathlib.Path, marker: str | None
+) -> None:
+    db_path = nsys_fixture.write_sqlite(tmp_path / "t.sqlite")
+    with contextlib.closing(sqlite3.connect(db_path)) as connection:
+        connection.execute("DELETE FROM NVTX_EVENTS")
+        if marker is not None:
+            connection.execute(
+                "INSERT INTO NVTX_EVENTS VALUES (NULL, ?, 0, 100000000)",
+                (marker,),
+            )
+        connection.commit()
+    with pytest.warns(RuntimeWarning, match="no NVTX step markers"):
+        tables = _ingest([db_path], tmp_path / "out")
+    assert tables["steps"]["step"].to_list() == [0]
+    for name in ("kernels", "network_ops"):
+        assert tables[name].height
+        assert tables[name]["step"].unique().to_list() == [0]
+
+
+def test_plots_place_kernels_of_a_trace_without_step_markers(
+    tmp_path: pathlib.Path,
+) -> None:
+    db_path = nsys_fixture.write_sqlite(tmp_path / "t.sqlite")
+    with contextlib.closing(sqlite3.connect(db_path)) as connection:
+        connection.execute("DELETE FROM NVTX_EVENTS")
+        connection.commit()
+    with pytest.warns(RuntimeWarning, match="no NVTX step markers"):
+        report = cta.analyze(db_path, cache_dir=tmp_path / "cache")
+    kernels = viz_context.DataContext(report).frame("kernels")
+    assert kernels["idx"].unique().to_list() == [0]

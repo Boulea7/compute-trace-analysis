@@ -280,7 +280,7 @@ def table_digest(tables: dict[str, pl.DataFrame]) -> str:
     return digest.hexdigest()
 
 
-# Hashes of the tables the Python reader produced from each export.
+# Hashes of the tables each export gives.
 GOLDEN: dict[str, str] = {
     "labels": (
         "86f4db9adaf8f09d94c2f9787f4460990cd7f67d23b6ca8ef6e9a930afe14283"
@@ -289,10 +289,10 @@ GOLDEN: dict[str, str] = {
         "b3d1da8de582f3fb62685f524e6bcd5726c246e7c8694fe7f81dbc75a4602f22"
     ),
     "no_steps": (
-        "bc0c822f585672744c8b688f0632ed1754e59c77b4439c8c34ab7acf2953aedf"
+        "f7efad1468c7558afaedc74cd88562046cb867a58f107503fac77a97b804989b"
     ),
     "unnamed_ranges": (
-        "7107628bfc90a0422898f279a787b332d72242f27cfd688aedd2118dc4bda2e2"
+        "af7a7aa8b3f7e5460562482eb565eecc2d5e69df69721cd8039a6bd064a143e5"
     ),
     "minimal": (
         "70a54a41bc2bd934e5f1d6ea9dcf4a3af9f47b96033838176c4e322763523959"

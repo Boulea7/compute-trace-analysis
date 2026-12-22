@@ -627,6 +627,7 @@ def _ingest_process(
             },
             schema=_STEP_RANGES_SCHEMA,
         )
+        kernels = kernels.with_columns(pl.lit(0, dtype=pl.Int32).alias("step"))
     steps = table_schemas.conform(
         steps.with_columns(
             (pl.col("end_ns") - pl.col("start_ns")).alias("duration_ns"),
