@@ -132,5 +132,6 @@ def emit_report(
         )
         for export_format, export_path in paths_by_format.items():
             status_console.print(
-                f"[green]✓ Exported {export_format}:[/green] {export_path}"
+                f"[green]✓ Exported {export_format}:[/green] "
+                f"{rich_markup.escape(str(export_path))}"
             )
