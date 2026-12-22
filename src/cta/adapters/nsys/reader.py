@@ -9,9 +9,9 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import math
 import os
 import pathlib
-import re
 import shutil
 import sqlite3
 import subprocess
@@ -39,10 +39,14 @@ _STEP_RANGES_SCHEMA = {
     "end_ns": pl.Int64,
 }
 
-_STEP_RE = re.compile(
-    r"(?:profilerstep|step|iter|iteration|inference)[#_\s:-]*(\d+)",
-    re.IGNORECASE,
+# "iter" must start a word ("writer_0"); "step" need not ("timestep_4").
+_STEP_PATTERN = (
+    r"(?i)(?:step"
+    r"|(?:^|[\W\d_])(?:iter|iteration|inference)"
+    r"|(?-i:I(?:ter|teration|nference))"
+    r")[#_\s:-]*(\d+)"
 )
+_MAX_STEP = np.iinfo(np.int32).max
 # Tables of which any one marks an SQLite file as an Nsight Systems export.
 _NSYS_MARKER_TABLES = frozenset(
     {
@@ -131,11 +135,6 @@ def _table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
     return {str(row[1]) for row in rows}
 
 
-_STEP_PATTERN = (
-    r"(?i)(?:profilerstep|step|iter|iteration|inference)[#_\s:-]*(\d+)"
-)
-
-
 def _step_pattern_of_texts(
     texts: list[str],
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -148,17 +147,19 @@ def _step_pattern_of_texts(
         texts: The distinct texts.
 
     Returns:
-        A boolean array (the text matches ``_STEP_RE``) and an int64 array of
-        the matched step number (-1 where there is no match).
+        A boolean array (the text names a step) and an int64 array of its
+        number (-1 where there is none). A number too large for the Int32
+        step columns does not name a step.
     """
     digits = pl.Series(texts, dtype=pl.String).str.extract(_STEP_PATTERN, 1)
     is_step = digits.is_not_null().to_numpy()
     number = digits.cast(pl.Int64, strict=False).fill_null(-1).to_numpy().copy()
     # Digits the cast rejects (non-ASCII ones) are read by Python.
     for code in np.flatnonzero(is_step & (number < 0)).tolist():
-        match = _STEP_RE.search(texts[code])
-        number[code] = int(match.group(1)) if match else -1
-    return is_step, number
+        text = digits[code]
+        number[code] = int(text) if len(text) < 19 else _MAX_STEP + 1
+    is_step = is_step & (number <= _MAX_STEP)
+    return is_step, np.where(is_step, number, -1)
 
 
 def _ranges_by_thread(
@@ -306,8 +307,8 @@ def _text_gpu_metrics(
     Reads the legacy ``GPU_METRICS`` table of dict-strings, or
     ``GENERIC_EVENTS``/``GENERIC_EVENT`` dict-strings. The modern table form
     is read by the SQLite parser.
-    Dict-strings that do not parse are skipped; a legacy sample without a
-    timestamp gets its row index.
+    Dict-strings that do not parse and values that are not finite numbers
+    are skipped; a legacy sample without a timestamp gets its row index.
 
     Args:
         conn: The open export.
@@ -322,15 +323,27 @@ def _text_gpu_metrics(
         """Adds one sample per entry of a dict-string, if it parses."""
         try:
             parsed = ast.literal_eval(str(raw))
-        except (ValueError, SyntaxError):
+        except (
+            ValueError,
+            TypeError,
+            SyntaxError,
+            MemoryError,
+            RecursionError,
+        ):
             return
         if isinstance(parsed, dict):
-            for metric_name, value in parsed.items():
+            for metric_name, raw_value in parsed.items():
+                try:
+                    value = float(raw_value)
+                except (ValueError, TypeError, OverflowError):
+                    continue
+                if not math.isfinite(value):
+                    continue
                 samples.append(
                     {
                         "metric_name": str(metric_name),
                         "timestamp_ns": timestamp_ns,
-                        "value": float(value),
+                        "value": value,
                         "rank": 0,
                     }
                 )
@@ -351,14 +364,14 @@ def _text_gpu_metrics(
         generic_table = (
             "GENERIC_EVENTS" if "GENERIC_EVENTS" in tables else "GENERIC_EVENT"
         )
-        value_column = (
-            "data" if "data" in _table_columns(conn, generic_table) else "value"
-        )
-        rows = conn.execute(
-            f"SELECT {value_column} FROM {generic_table}"
-        ).fetchall()
-        for row_index, (raw_value,) in enumerate(rows):
-            add_metric_dict(raw_value, row_index)
+        generic_columns = _table_columns(conn, generic_table)
+        if "data" in generic_columns or "value" in generic_columns:
+            value_column = "data" if "data" in generic_columns else "value"
+            rows = conn.execute(
+                f"SELECT {value_column} FROM {generic_table}"
+            ).fetchall()
+            for row_index, (raw_value,) in enumerate(rows):
+                add_metric_dict(raw_value, row_index)
     if samples:
         return pl.DataFrame(samples, schema=table_schemas.GPU_METRICS)
     return pl.DataFrame(schema=table_schemas.GPU_METRICS)
@@ -521,8 +534,7 @@ def _ingest_report(db_path: pathlib.Path, rank: int) -> dict[str, pl.DataFrame]:
         ``network_ops`` and ``runtime_calls`` frames, by table name.
     """
     columns = _parser.read_nsys(str(db_path))
-    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-    try:
+    with contextlib.closing(_parser.open_read_only(str(db_path))) as conn:
         tables = _list_tables(conn)
         runtime = _summary_frame(columns["runtime"], table_schemas.RUNTIME)
         osrt = _summary_frame(columns["osrt"], table_schemas.OSRT)
@@ -531,8 +543,6 @@ def _ingest_report(db_path: pathlib.Path, rank: int) -> dict[str, pl.DataFrame]:
             if columns["has_metrics"]
             else _text_gpu_metrics(conn, tables)
         ).with_columns(pl.lit(rank, dtype=pl.Int32).alias("rank"))
-    finally:
-        conn.close()
 
     ranks = _rank_processes(columns)
     parts = [
@@ -617,6 +627,7 @@ def _ingest_process(
             },
             schema=_STEP_RANGES_SCHEMA,
         )
+        kernels = kernels.with_columns(pl.lit(0, dtype=pl.Int32).alias("step"))
     steps = table_schemas.conform(
         steps.with_columns(
             (pl.col("end_ns") - pl.col("start_ns")).alias("duration_ns"),
@@ -624,9 +635,7 @@ def _ingest_process(
         ),
         table_schemas.STEPS,
     )
-    with contextlib.closing(
-        sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-    ) as host_conn:
+    with contextlib.closing(_parser.open_read_only(str(db_path))) as host_conn:
         host_ops = network_ops.host_network_ops(
             host_conn, tables, rank, steps, process
         )
@@ -655,7 +664,7 @@ def _ingest_process(
     }
 
 
-@plugins.register_adapter("nsys", version="2.8")
+@plugins.register_adapter("nsys", version="2.9")
 class NsysAdapter:
     """Reads Nsight Systems reports and SQLite exports, one per rank.
 
@@ -665,7 +674,7 @@ class NsysAdapter:
     """
 
     format_name = "nsys"
-    version = "2.8"
+    version = "2.9"
 
     def detect(self, path: pathlib.Path) -> bool:
         """Returns whether a file is an Nsight Systems report or export.
@@ -682,10 +691,12 @@ class NsysAdapter:
             return True
         if suffix == ".sqlite":
             try:
-                with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as conn:
+                with contextlib.closing(
+                    _parser.open_read_only(str(path))
+                ) as conn:
                     tables = _list_tables(conn)
                 return bool(tables & _NSYS_MARKER_TABLES)
-            except sqlite3.Error:
+            except (sqlite3.Error, RuntimeError):
                 return False
         return False
 

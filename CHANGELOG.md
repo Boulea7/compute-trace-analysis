@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- An Nsight Systems trace without step markers is treated as one step, step 0, but its kernels and NCCL calls were left outside every step, so step-based plots had no position for them. They are now in step 0, as in Kineto and JAX traces (#26).
+
+- NVTX ranges such as `writer_0` or `limiter_1` were read as Nsight Systems steps, because `iter` matched the end of a word. `iter`, `iteration` and `inference` must now start a word, as in `train_iter_3` or `TrainIter 3`. Names ending in `step`, such as `timestep_4`, are still steps. A step number above 2147483647 used to wrap around or crash, and its range is now an ordinary scope. The nsys adapter's version is now 2.9, so traces are ingested again once (#45).
+
+- An Nsight Systems export that keeps GPU metrics as text crashed on entries that are not numbers, such as a device name, or when its metric table had neither a `data` nor a `value` column. Such entries are now skipped, as are NaN and infinite values, and an export without either column has no GPU metrics (#45).
+
+- Checking whether a `.sqlite` file is an Nsight Systems export left the database open. It is now closed, also when the file is not a database (#45).
+
+- An Nsight Systems export with `#`, `?` or an escape such as `%20` in its path was not recognized in a directory, and naming the file itself failed too. With `#` or `?`, CTA opened the path cut off at that character, which created an empty database there. Such paths now work (#45).
+
 - A manifest in a directory such as `sweep[1]` could not use a glob for its trials, and could pick up the traces of a sibling `sweep1`. Only the trial path is read as a glob now, not the manifest's own directory (#120).
 
 - A directory of per-rank CTA bundles with brackets in its name, such as `multi[red]x`, used to fail with a Polars `ComputeError`, and one such as `run[1]` or `run*` could take in the tables of a similarly named directory. Each table is now read from its exact path. The CTA bundle adapter's version is now 1.1, so bundles are ingested again once (#120).

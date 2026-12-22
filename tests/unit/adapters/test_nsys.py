@@ -7,16 +7,21 @@ captures from GPU nodes check per-rank, multi-GPU and GPU-metrics reports.
 
 from __future__ import annotations
 
+import contextlib
 import pathlib
 import sqlite3
+from typing import Any
 import warnings
 
 import polars as pl
 import pytest
 
+import cta
 from cta import models
 from cta import plugins
 from cta.adapters.nsys import reader
+from cta.viz import context as viz_context
+from tests._fixtures import nsys as nsys_fixture
 
 REAL_DATA_DIR = pathlib.Path(__file__).resolve().parents[2] / "data_real"
 
@@ -359,3 +364,192 @@ def test_processes_with_their_own_gpus_are_ranks(
     assert calls.height == kernels.height
     assert sorted(set(calls["rank"])) == sorted(ranks)
     assert kernels["step"].is_between(0, 2).all()
+
+
+@pytest.mark.parametrize("name", ["run#1", "run?1", "run%20x"])
+@pytest.mark.parametrize("in_directory", [True, False])
+def test_uri_characters_in_the_path_are_literal(
+    tmp_path: pathlib.Path, name: str, in_directory: bool
+) -> None:
+    traces = tmp_path / "traces"
+    db_path = traces / (f"{name}/t" if in_directory else name)
+    db_path = db_path.with_name(f"{db_path.name}.sqlite")
+    nsys_fixture.write_sqlite(db_path, legacy_gpu_metrics=True)
+    with contextlib.closing(sqlite3.connect(db_path)) as connection:
+        connection.executescript(
+            """
+            CREATE TABLE UCP_SUBMIT_EVENTS (
+                start INTEGER, end INTEGER, textId INTEGER, packedSize INTEGER);
+            INSERT INTO StringIds VALUES (99, 'ucp_tag_send_nbx');
+            INSERT INTO UCP_SUBMIT_EVENTS VALUES (1000000, 1000500, 99, 4096);
+            """
+        )
+    before = sorted(traces.rglob("*"))
+    assert reader.NsysAdapter().detect(db_path)
+    tables = _ingest([db_path], tmp_path / "out")
+    assert tables["gpu_metrics"].height == 6
+    assert tables["network_ops"].filter(pl.col("api") == "ucx").height == 1
+    assert sorted(traces.rglob("*")) == before
+
+
+@pytest.mark.parametrize("is_database", [True, False])
+def test_detect_closes_its_connection(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, is_database: bool
+) -> None:
+    db_path = tmp_path / "trace.sqlite"
+    if is_database:
+        nsys_fixture.write_sqlite(db_path)
+    else:
+        db_path.write_bytes(b"not a database" * 100)
+    opened: list[sqlite3.Connection] = []
+    real_connect = sqlite3.connect
+
+    def recording_connect(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+        opened.append(real_connect(*args, **kwargs))
+        return opened[-1]
+
+    monkeypatch.setattr(sqlite3, "connect", recording_connect)
+    assert reader.NsysAdapter().detect(db_path) is is_database
+    assert opened
+    for connection in opened:
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            connection.execute("SELECT 1")
+
+
+def _replace_gpu_metrics(
+    db_path: pathlib.Path, table: str, column: str, values: list[str | None]
+) -> pathlib.Path:
+    """Replaces an export's GPU metrics with one text column of values."""
+    nsys_fixture.write_sqlite(db_path)
+    with contextlib.closing(sqlite3.connect(db_path)) as connection:
+        connection.execute("DROP TABLE GPU_METRICS")
+        connection.execute(f"CREATE TABLE {table} ({column} TEXT)")
+        connection.executemany(
+            f"INSERT INTO {table} VALUES (?)", [(value,) for value in values]
+        )
+        connection.commit()
+    return db_path
+
+
+@pytest.mark.parametrize(
+    ("table", "column"),
+    [
+        ("GENERIC_EVENTS", "data"),
+        ("GENERIC_EVENT", "value"),
+        ("GPU_METRICS", "value"),
+        ("GPU_METRICS", "data"),
+    ],
+)
+def test_text_gpu_metrics_skip_values_that_are_not_numbers(
+    tmp_path: pathlib.Path, table: str, column: str
+) -> None:
+    event = {
+        "SM Active": "45.5",
+        "GR Active": 80,
+        "Device": "GPU 0",
+        "Unit": None,
+        "Range": [0, 100],
+        "Idle": "nan",
+        "Huge": 10**400,
+    }
+    values = [str(event), None, "not a dict", "{[1]: 2}"]
+    db_path = _replace_gpu_metrics(tmp_path / "t.sqlite", table, column, values)
+    metrics = _ingest([db_path], tmp_path / "out")["gpu_metrics"]
+    assert metrics.select("metric_name", "value").rows() == [
+        ("SM Active", 45.5),
+        ("GR Active", 80.0),
+    ]
+
+
+@pytest.mark.parametrize("table", ["GENERIC_EVENTS", "GPU_METRICS"])
+def test_metric_table_without_a_text_column_gives_no_samples(
+    tmp_path: pathlib.Path, table: str
+) -> None:
+    db_path = _replace_gpu_metrics(
+        tmp_path / "t.sqlite", table, "typeId", ["1"]
+    )
+    tables = _ingest([db_path], tmp_path / "out")
+    assert tables["gpu_metrics"].is_empty()
+    assert tables["kernels"].height
+
+
+@pytest.mark.parametrize(
+    ("text", "step"),
+    [
+        ("ProfilerStep#0", 0),
+        ("step 3", 3),
+        ("train_step_5", 5),
+        ("TrainStep 3", 3),
+        ("timestep_4", 4),
+        ("iteration_12", 12),
+        ("train_iter_3", 3),
+        ("val/iter:8", 8),
+        ("TrainIter 6", 6),
+        ("DDPInference7", 7),
+        ("writer 1 iter 9", 9),
+        ("step \u0663", 3),
+        ("step_2147483647", 2147483647),
+        ("step_" + "0" * 30 + "7", 7),
+        ("writer_0", None),
+        ("limiter_1", None),
+        ("WRITER_2", None),
+        ("Arbiter 2", None),
+        ("preinference 1", None),
+        ("step_2147483648", None),
+        ("step_99999999999999999999", None),
+        ("step_" + "\u0663" * 5000, None),
+    ],
+)
+def test_step_number_of_nvtx_text(text: str, step: int | None) -> None:
+    is_step, number = reader._step_pattern_of_texts([text])
+    assert is_step.tolist() == [step is not None]
+    assert number.tolist() == [-1 if step is None else step]
+
+
+@pytest.mark.parametrize("inner", ["writer_0", "step_3000000000"])
+def test_range_that_is_not_a_step_is_a_scope_of_its_step(
+    tmp_path: pathlib.Path, inner: str
+) -> None:
+    db_path = _write_nsys_export(
+        tmp_path / "t.sqlite",
+        kernels=[(1, 200, 300, 0, 7, 1)],
+        nvtx=[("step_5", 0, 1000, 42), (inner, 100, 900, 42)],
+        runtime=[(1, 42, 150, 160)],
+    )
+    tables = _ingest([db_path], tmp_path / "out")
+    assert tables["steps"]["step"].to_list() == [5]
+    assert tables["kernels"].select("step", "scope").rows() == [(5, inner)]
+
+
+@pytest.mark.parametrize("marker", [None, "writer_0"])
+def test_trace_without_step_markers_is_all_step_zero(
+    tmp_path: pathlib.Path, marker: str | None
+) -> None:
+    db_path = nsys_fixture.write_sqlite(tmp_path / "t.sqlite")
+    with contextlib.closing(sqlite3.connect(db_path)) as connection:
+        connection.execute("DELETE FROM NVTX_EVENTS")
+        if marker is not None:
+            connection.execute(
+                "INSERT INTO NVTX_EVENTS VALUES (NULL, ?, 0, 100000000)",
+                (marker,),
+            )
+        connection.commit()
+    with pytest.warns(RuntimeWarning, match="no NVTX step markers"):
+        tables = _ingest([db_path], tmp_path / "out")
+    assert tables["steps"]["step"].to_list() == [0]
+    for name in ("kernels", "network_ops"):
+        assert tables[name].height
+        assert tables[name]["step"].unique().to_list() == [0]
+
+
+def test_plots_place_kernels_of_a_trace_without_step_markers(
+    tmp_path: pathlib.Path,
+) -> None:
+    db_path = nsys_fixture.write_sqlite(tmp_path / "t.sqlite")
+    with contextlib.closing(sqlite3.connect(db_path)) as connection:
+        connection.execute("DELETE FROM NVTX_EVENTS")
+        connection.commit()
+    with pytest.warns(RuntimeWarning, match="no NVTX step markers"):
+        report = cta.analyze(db_path, cache_dir=tmp_path / "cache")
+    kernels = viz_context.DataContext(report).frame("kernels")
+    assert kernels["idx"].unique().to_list() == [0]
