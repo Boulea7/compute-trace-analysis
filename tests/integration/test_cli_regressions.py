@@ -186,6 +186,49 @@ def test_format_json_stdout_is_pure_json(
     assert {"mode", "groups", "aspects", "details", "scalars"} <= set(payload)
 
 
+@pytest.mark.parametrize("command", ["analyze", "compare"])
+@pytest.mark.parametrize("output_format", ["rich", "json"])
+@pytest.mark.parametrize("out_dir", ["out[/v1]", "out[red]x"])
+def test_cli_export_paths_render_literally(
+    chakra_pair: ChakraPair,
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    command: str,
+    output_format: str,
+    out_dir: str,
+) -> None:
+    baseline_dir, candidate_dir, cache_dir = chakra_pair
+    monkeypatch.chdir(tmp_path)
+    traces = [str(baseline_dir)]
+    if command == "compare":
+        traces.append(str(candidate_dir))
+    result = cli_runner.invoke(
+        cli_app.app,
+        [
+            command,
+            *traces,
+            "--cache-dir",
+            str(cache_dir),
+            "--format",
+            output_format,
+            "--out-dir",
+            out_dir,
+            "--export",
+            "markdown",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    exported = pathlib.Path(out_dir) / "report.md"
+    assert exported.is_file()
+    status = result.stderr if output_format == "json" else result.stdout
+    plain_status = re.sub(r"\x1b\[[0-9;]*m", "", status)
+    assert f"Exported markdown: {exported}" in plain_status
+    if output_format == "json":
+        assert json.loads(result.stdout)["mode"] == (
+            "single" if command == "analyze" else "pair"
+        )
+
+
 def test_export_writes_every_applicable_plot_kind(
     chakra_pair: ChakraPair,
     tmp_path: pathlib.Path,
