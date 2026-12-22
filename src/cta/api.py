@@ -211,10 +211,10 @@ def compare(
 
 def _describe_table(table_path: pathlib.Path) -> dict[str, Any]:
     """Returns the row count and column names of a Parquet table."""
-    row_count = pl.scan_parquet(table_path).select(pl.len()).collect().item()
+    table = pl.scan_parquet(table_path, glob=False)
     return {
-        "rows": row_count,
-        "columns": list(pl.read_parquet_schema(table_path).keys()),
+        "rows": table.select(pl.len()).collect().item(),
+        "columns": table.collect_schema().names(),
     }
 
 

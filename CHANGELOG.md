@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A cache directory with brackets in its name, such as `cache[/v1]`, used to crash `analyze`, `compare`, `inspect` and `plot` with a Polars `ComputeError` on the second run, because Polars read the path as a glob. It could also match a similarly named directory: `cache[1]` read the tables in `cache1`, and `cache*` added the rows of `cache_b`. Cached tables are now read from exactly the path given (#120).
+
 - A bracketed bundle label such as `run[/v1]` could crash `cta profile`, while a label such as `[red]` could disappear from the table title. Labels and output paths now print literally. Row counts also use exact Parquet paths, so adapter-backed profilers such as Kineto can write bundles to bracketed directories (#116).
 
 - The `plot` command used to interpret bracketed figure paths and skip reasons as Rich markup, which could interrupt plotting or drop parts of the message. Paths and skip reasons now print literally (#115).

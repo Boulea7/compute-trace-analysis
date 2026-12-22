@@ -57,7 +57,7 @@ class TableSession:
             hit = self._tables.get(key)
         if hit is not None:
             return hit
-        df = pl.read_parquet(key)
+        df = pl.read_parquet(key, glob=False)
         with self._lock:
             return self._tables.setdefault(key, df)
 
@@ -115,7 +115,7 @@ def read_table(path: pathlib.Path) -> pl.DataFrame:
     session = _ACTIVE_SESSION.get()
     if session is not None:
         return session.read(path)
-    return pl.read_parquet(path)
+    return pl.read_parquet(path, glob=False)
 
 
 def active_session() -> TableSession | None:

@@ -378,3 +378,21 @@ def test_referenced_paths_lists_every_manifest_table(
     paths = cta_reader.CtaBundleAdapter().referenced_paths(artifact)
     assert paths
     assert all(path.parent == (bundle_a / "tables").resolve() for path in paths)
+
+
+@pytest.mark.parametrize("cache_name", ["cache[/v1]", "cache[1]", "cache*"])
+def test_plot_sources_do_not_depend_on_the_cache_directory_name(
+    tmp_path: pathlib.Path, cache_name: str
+) -> None:
+    traces = tmp_path / "traces"
+    traces.mkdir()
+    nsys_fixture.write_sqlite(traces / "trace.sqlite")
+    jtop_fixture.write_trace(traces / "power.json")
+    frames = {}
+    for name in ("cache1", cache_name):
+        report = cta.analyze(traces, cache_dir=tmp_path / name)
+        ctx = viz_context.DataContext(report)
+        frames[name] = {source: ctx.frame(source) for source in ctx.available()}
+    assert frames[cache_name].keys() == frames["cache1"].keys()
+    for source, frame in frames["cache1"].items():
+        assert frames[cache_name][source].equals(frame), source

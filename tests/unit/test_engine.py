@@ -113,7 +113,7 @@ class _MockAspect:
             exposed_comm: list[float] = []
             compute: list[float] = []
             for table_paths in tables[group.group_id]:
-                metrics = pl.read_parquet(table_paths["mock_trace.metrics"])
+                metrics = cache.read_table(table_paths["mock_trace.metrics"])
                 latency_ms = metrics["latency_ms"].cast(pl.Float64).sum()
                 latencies_ms.append(float(latency_ms))
                 exposed_comm.append(
@@ -682,3 +682,24 @@ def test_null_changes_export_cleanly(tmp_path: pathlib.Path) -> None:
     console = rich_console.Console(record=True, width=200)
     terminal.render_terminal_report(report, console=console)
     assert "sparse_ms" in console.export_text()
+
+
+@pytest.mark.parametrize("cache_name", ["cache[/v1]", "cache[1]", "cache*"])
+def test_warm_cache_works_in_a_directory_named_like_a_glob(
+    tmp_path: pathlib.Path, cache_name: str
+) -> None:
+    run_dir = tmp_path / "run"
+    _write_mock_run(run_dir, [100.0])
+    trace_path = run_dir / "t0.mocktrace"
+    reports = [
+        cta.analyze(trace_path, cache_dir=tmp_path / name)
+        for name in ("cache1", cache_name, cache_name)
+    ]
+    summaries = [report.to_polars("mock_perf") for report in reports]
+    assert summaries[1].equals(summaries[0])
+    assert summaries[2].equals(summaries[0])
+
+    info = cta.inspect_trace(trace_path, cache_dir=tmp_path / cache_name)
+    metrics = info["formats"]["mock_trace"]["tables"]["metrics"]
+    assert metrics["rows"] == 1
+    assert "latency_ms" in metrics["columns"]
