@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import glob
 import pathlib
 import tomllib
 from typing import Any
@@ -27,8 +28,21 @@ def _optional_int_tuple(
 
 
 def _trial_path(base_dir: pathlib.Path, trial_spec: Any) -> pathlib.Path:
-    """Returns a trial path, resolving relative ones against ``base_dir``."""
-    return base_dir / str(trial_spec)
+    """Returns a trial path, resolving relative ones against ``base_dir``.
+
+    Only ``trial_spec`` can be a glob, so the glob characters in ``base_dir``
+    are escaped when it is one.
+
+    Raises:
+        FileNotFoundError: The path is not a glob and does not exist.
+    """
+    spec_text = str(trial_spec)
+    trial_path = base_dir / spec_text
+    if trial_path.exists():
+        return trial_path
+    if glob.escape(spec_text) == spec_text:
+        raise FileNotFoundError(f"Trace path does not exist: {trial_path}")
+    return pathlib.Path(glob.escape(str(base_dir))) / spec_text
 
 
 def load_manifest(
@@ -49,6 +63,8 @@ def load_manifest(
         The trial groups, in manifest order, and the compare config.
 
     Raises:
+        FileNotFoundError: A trial path does not exist or its glob matches
+            no file.
         ValueError: The manifest has no top-level ``groups`` list, or a
             group has neither ``path`` nor ``trials``.
     """

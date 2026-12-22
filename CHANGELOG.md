@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A manifest in a directory such as `sweep[1]` could not use a glob for its trials, and could pick up the traces of a sibling `sweep1`. Only the trial path is read as a glob now, not the manifest's own directory (#120).
+
 - A directory of per-rank CTA bundles with brackets in its name, such as `multi[red]x`, used to fail with a Polars `ComputeError`, and one such as `run[1]` or `run*` could take in the tables of a similarly named directory. Each table is now read from its exact path. The CTA bundle adapter's version is now 1.1, so bundles are ingested again once (#120).
 
 - A cache directory with brackets in its name, such as `cache[/v1]`, used to crash `analyze`, `compare`, `inspect` and `plot` with a Polars `ComputeError` on the second run, because Polars read the path as a glob. It could also match a similarly named directory: `cache[1]` read the tables in `cache1`, and `cache*` added the rows of `cache_b`. Cached tables are now read from exactly the path given (#120).
