@@ -150,3 +150,31 @@ def test_innermost_range_walk_rejects_mismatched_lengths() -> None:
         _intervals.innermost_range_walk(
             _i64(-1), _i64(0), _i64(7), _i64(5, 6), _i64(0), _i64(0), out
         )
+
+
+def test_assign_ranges_with_only_empty_threads() -> None:
+    ids = intervals.assign_ranges(
+        {
+            1: intervals.build_thread_ranges([]),
+            2: intervals.build_thread_ranges([]),
+        },
+        _i64(),
+        _i64(5, -1),
+        _i64(1, -1),
+        _i64(6, 7),
+    )
+    assert ids.tolist() == [-1, -1]
+
+
+def test_assign_ranges_falls_back_across_empty_and_nonempty_threads() -> None:
+    ids = intervals.assign_ranges(
+        {
+            0: intervals.build_thread_ranges([]),
+            1: intervals.build_thread_ranges([(0, 10, 0), (2, 4, 1)]),
+        },
+        _i64(0, 2),
+        _i64(3, 5, -1),
+        _i64(0, 0, -1),
+        _i64(3, 5, 9),
+    )
+    assert ids.tolist() == [1, 0, 0]
