@@ -35,7 +35,9 @@ def test_cta_list_displays_profilers() -> None:
 def test_cta_profile_rich_preserves_brackets_in_label_and_paths(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, directory: str
 ) -> None:
-    console = rich_console.Console(record=True, width=240)
+    console = rich_console.Console(
+        record=True, width=240, force_terminal=True, color_system="standard"
+    )
     monkeypatch.setattr(output, "console", console)
     out_dir = tmp_path / directory
     result = cli_runner.invoke(
@@ -56,8 +58,12 @@ def test_cta_profile_rich_preserves_brackets_in_label_and_paths(
     )
 
     assert result.exit_code == 0, result.exception
+    styled_lines = console.export_text(styles=True, clear=False).splitlines()
+    assert any(
+        line.startswith("\x1b[3m") and "CTA Profile Bundle: run[/v1]" in line
+        for line in styled_lines
+    )
     rendered = console.export_text()
-    assert "CTA Profile Bundle: run[/v1]" in rendered
     assert f"Raw files kept under {out_dir / 'raw'}" in rendered
     assert str(out_dir / "tables" / "cpu_functions.parquet") in rendered
     bundle = out_dir / "bundle.yaml"
