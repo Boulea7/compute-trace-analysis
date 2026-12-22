@@ -38,8 +38,12 @@ def open_read_only(path: str) -> sqlite3.Connection:
     uri = f"file:{url_request.pathname2url(os.path.abspath(path))}?mode=ro"
     try:
         conn = sqlite3.connect(uri, uri=True)
-        conn.execute("PRAGMA temp_store = MEMORY")
-        conn.execute("PRAGMA cache_size = -32000")
+        try:
+            conn.execute("PRAGMA temp_store = MEMORY")
+            conn.execute("PRAGMA cache_size = -32000")
+        except sqlite3.Error:
+            conn.close()
+            raise
         return conn
     except sqlite3.Error as exc:
         raise RuntimeError(

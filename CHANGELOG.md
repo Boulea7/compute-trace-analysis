@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Checking whether a `.sqlite` file is an Nsight Systems export left the database open. It is now closed, also when the file is not a database (#45).
+
 - An Nsight Systems export with `#`, `?` or an escape such as `%20` in its path was not recognized in a directory, and naming the file itself failed too. With `#` or `?`, CTA opened the path cut off at that character, which created an empty database there. Such paths now work (#45).
 
 - A manifest in a directory such as `sweep[1]` could not use a glob for its trials, and could pick up the traces of a sibling `sweep1`. Only the trial path is read as a glob now, not the manifest's own directory (#120).

@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import pathlib
 import sqlite3
+from typing import Any
 import warnings
 
 import polars as pl
@@ -387,3 +388,27 @@ def test_uri_characters_in_the_path_are_literal(
     assert tables["gpu_metrics"].height == 6
     assert tables["network_ops"].filter(pl.col("api") == "ucx").height == 1
     assert sorted(traces.rglob("*")) == before
+
+
+@pytest.mark.parametrize("is_database", [True, False])
+def test_detect_closes_its_connection(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, is_database: bool
+) -> None:
+    db_path = tmp_path / "trace.sqlite"
+    if is_database:
+        nsys_fixture.write_sqlite(db_path)
+    else:
+        db_path.write_bytes(b"not a database" * 100)
+    opened: list[sqlite3.Connection] = []
+    real_connect = sqlite3.connect
+
+    def recording_connect(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+        opened.append(real_connect(*args, **kwargs))
+        return opened[-1]
+
+    monkeypatch.setattr(sqlite3, "connect", recording_connect)
+    assert reader.NsysAdapter().detect(db_path) is is_database
+    assert opened
+    for connection in opened:
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            connection.execute("SELECT 1")

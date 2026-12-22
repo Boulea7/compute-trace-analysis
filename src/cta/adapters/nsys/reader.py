@@ -677,7 +677,9 @@ class NsysAdapter:
             return True
         if suffix == ".sqlite":
             try:
-                with _parser.open_read_only(str(path)) as conn:
+                with contextlib.closing(
+                    _parser.open_read_only(str(path))
+                ) as conn:
                     tables = _list_tables(conn)
                 return bool(tables & _NSYS_MARKER_TABLES)
             except (sqlite3.Error, RuntimeError):
