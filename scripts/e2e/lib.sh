@@ -69,7 +69,7 @@ with warnings.catch_warnings(record=True) as caught:
 
 
 def read(table):
-    return pl.read_parquet(f"{directory}/tables/{table}.parquet")
+    return pl.read_parquet(f"{directory}/tables/{table}.parquet", glob=False)
 
 
 facts, bad = [], []

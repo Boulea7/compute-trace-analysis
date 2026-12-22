@@ -79,3 +79,28 @@ def test_imports_name_modules_only(path: pathlib.Path) -> None:
                     f"{alias.name}"
                 )
     assert not offenders, "\n".join(offenders)
+
+
+def test_parquet_reads_pass_glob_false() -> None:
+    offenders = []
+    for path in sorted((_REPO_ROOT / "src/cta").rglob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not isinstance(node, ast.Call) or not isinstance(
+                node.func, ast.Attribute
+            ):
+                continue
+            name = node.func.attr
+            if name not in (
+                "read_parquet",
+                "scan_parquet",
+                "read_parquet_schema",
+            ):
+                continue
+            if not any(
+                keyword.arg == "glob"
+                and isinstance(keyword.value, ast.Constant)
+                and keyword.value.value is False
+                for keyword in node.keywords
+            ):
+                offenders.append(f"{path}:{node.lineno}: {name}")
+    assert not offenders, "\n".join(offenders)
