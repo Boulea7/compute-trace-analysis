@@ -7,6 +7,7 @@ from typing import Any
 from rich import console as rich_console
 from rich import panel
 from rich import table
+from rich import text
 
 from cta import models
 
@@ -31,20 +32,20 @@ def _delta_color(delta_pct: float, speedup: Any) -> str:
     return "green" if delta_pct < -2.0 else "white"
 
 
-def _format_cell(column: str, value: Any, row: dict[str, Any]) -> str:
-    """Formats one summary value as Rich table cell markup."""
+def _format_cell(column: str, value: Any, row: dict[str, Any]) -> text.Text:
+    """Formats one summary value as literal text with optional styling."""
     if value is None:
-        return "-"
+        return text.Text("-")
     if isinstance(value, bool):
-        return "yes" if value else "no"
+        return text.Text("yes" if value else "no")
     if isinstance(value, float):
         if column.endswith("delta_pct"):
             color = _delta_color(value, row.get("speedup"))
-            return f"[{color}]{value:+.2f}%[/{color}]"
+            return text.Text(f"{value:+.2f}%", style=color)
         if column == "speedup":
-            return f"{value:.2f}x"
-        return f"{value:.4g}"
-    return str(value)
+            return text.Text(f"{value:.2f}x")
+        return text.Text(f"{value:.4g}")
+    return text.Text(str(value))
 
 
 def render_terminal_report(
@@ -62,8 +63,8 @@ def render_terminal_report(
         console: Rich console to print to; None creates a new one.
     """
     console = console or rich_console.Console()
-    group_labels = " vs ".join(
-        f"[bold cyan]{group.label}[/]" for group in report.groups
+    group_labels = text.Text(" vs ").join(
+        text.Text(group.label, style="bold cyan") for group in report.groups
     )
     title_kind = (
         "Analysis"
@@ -71,7 +72,10 @@ def render_terminal_report(
         else f"Comparison ({report.mode.upper()})"
     )
     console.print(
-        panel.Panel(f"CTA {title_kind}: {group_labels}", expand=False)
+        panel.Panel(
+            text.Text.assemble(f"CTA {title_kind}: ", group_labels),
+            expand=False,
+        )
     )
 
     for shift in report.diagnoses:
@@ -80,14 +84,14 @@ def render_terminal_report(
             if shift.baseline_regime != shift.candidate_regime
             else "green"
         )
-        console.print(f"[{color}]• {shift.summary}[/{color}]")
+        console.print(text.Text(f"• {shift.summary}", style=color))
 
     for aspect in report.aspects.values():
         summary = aspect.summary
         if summary.is_empty():
             continue
         summary_table = table.Table(
-            title=f"{aspect.title} [{aspect.name}]", show_lines=False
+            title=text.Text(f"{aspect.title} [{aspect.name}]"), show_lines=False
         )
         visible_columns = [
             column
@@ -96,7 +100,7 @@ def render_terminal_report(
         ]
         for column in visible_columns:
             summary_table.add_column(
-                column,
+                text.Text(column),
                 justify="left" if column in ("metric", "unit") else "right",
             )
         for row in summary.select(visible_columns).iter_rows(named=True):
@@ -108,4 +112,4 @@ def render_terminal_report(
         console.print(summary_table)
 
     for violation in report.violations:
-        console.print(f"[bold red]✗ {violation.message}[/bold red]")
+        console.print(text.Text(f"✗ {violation.message}", style="bold red"))
