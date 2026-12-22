@@ -6,9 +6,12 @@ import json
 import pathlib
 import sys
 
+import pytest
+from rich import console as rich_console
 from typer import testing
 
 from cta.cli import app as cli_app
+from cta.cli import output
 
 cli_runner = testing.CliRunner()
 
@@ -26,6 +29,40 @@ def test_cta_list_displays_profilers() -> None:
         "cprofile",
     ):
         assert name in res.output
+
+
+@pytest.mark.parametrize("directory", ["profile", "profile[/out]"])
+def test_cta_profile_rich_preserves_brackets_in_label_and_paths(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, directory: str
+) -> None:
+    console = rich_console.Console(record=True, width=240)
+    monkeypatch.setattr(output, "console", console)
+    out_dir = tmp_path / directory
+    result = cli_runner.invoke(
+        cli_app.app,
+        [
+            "profile",
+            "cprofile",
+            "--label",
+            "run[/v1]",
+            "--out-dir",
+            str(out_dir),
+            "--keep-raw",
+            "--",
+            sys.executable,
+            "-c",
+            "sum(range(3))",
+        ],
+    )
+
+    assert result.exit_code == 0, result.exception
+    rendered = console.export_text()
+    assert "CTA Profile Bundle: run[/v1]" in rendered
+    assert f"Raw files kept under {out_dir / 'raw'}" in rendered
+    assert str(out_dir / "tables" / "cpu_functions.parquet") in rendered
+    bundle = out_dir / "bundle.yaml"
+    assert bundle.is_file()
+    assert "run[/v1]" in bundle.read_text(encoding="utf-8")
 
 
 def test_cta_profile_cprofile_inspect_analyze_compare(
