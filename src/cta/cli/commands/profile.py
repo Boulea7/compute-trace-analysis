@@ -39,7 +39,9 @@ def _emit_profile_result(result: object, output_format: str) -> None:
     import polars as pl
 
     summary = table.Table(
-        title=text.Text(f"CTA Profile Bundle: {result.bundle.label}")
+        title=text.Text(
+            f"CTA Profile Bundle: {result.bundle.label}", style="table.title"
+        )
     )
     summary.add_column("table")
     summary.add_column("rows", justify="right")
