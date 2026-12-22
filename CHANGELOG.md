@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- NVTX ranges such as `writer_0` or `limiter_1` were read as Nsight Systems steps, because `iter` matched the end of a word. `iter`, `iteration` and `inference` must now start a word, as in `train_iter_3` or `TrainIter 3`. Names ending in `step`, such as `timestep_4`, are still steps. A step number above 2147483647 used to wrap around or crash, and its range is now an ordinary scope. The nsys adapter's version is now 2.9, so traces are ingested again once (#45).
+
 - An Nsight Systems export that keeps GPU metrics as text crashed on entries that are not numbers, such as a device name, or when its metric table had neither a `data` nor a `value` column. Such entries are now skipped, as are NaN and infinite values, and an export without either column has no GPU metrics (#45).
 
 - Checking whether a `.sqlite` file is an Nsight Systems export left the database open. It is now closed, also when the file is not a database (#45).

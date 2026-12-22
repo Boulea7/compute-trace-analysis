@@ -469,3 +469,51 @@ def test_metric_table_without_a_text_column_gives_no_samples(
     tables = _ingest([db_path], tmp_path / "out")
     assert tables["gpu_metrics"].is_empty()
     assert tables["kernels"].height
+
+
+@pytest.mark.parametrize(
+    ("text", "step"),
+    [
+        ("ProfilerStep#0", 0),
+        ("step 3", 3),
+        ("train_step_5", 5),
+        ("TrainStep 3", 3),
+        ("timestep_4", 4),
+        ("iteration_12", 12),
+        ("train_iter_3", 3),
+        ("val/iter:8", 8),
+        ("TrainIter 6", 6),
+        ("DDPInference7", 7),
+        ("writer 1 iter 9", 9),
+        ("step \u0663", 3),
+        ("step_2147483647", 2147483647),
+        ("step_" + "0" * 30 + "7", 7),
+        ("writer_0", None),
+        ("limiter_1", None),
+        ("WRITER_2", None),
+        ("Arbiter 2", None),
+        ("preinference 1", None),
+        ("step_2147483648", None),
+        ("step_99999999999999999999", None),
+        ("step_" + "\u0663" * 5000, None),
+    ],
+)
+def test_step_number_of_nvtx_text(text: str, step: int | None) -> None:
+    is_step, number = reader._step_pattern_of_texts([text])
+    assert is_step.tolist() == [step is not None]
+    assert number.tolist() == [-1 if step is None else step]
+
+
+@pytest.mark.parametrize("inner", ["writer_0", "step_3000000000"])
+def test_range_that_is_not_a_step_is_a_scope_of_its_step(
+    tmp_path: pathlib.Path, inner: str
+) -> None:
+    db_path = _write_nsys_export(
+        tmp_path / "t.sqlite",
+        kernels=[(1, 200, 300, 0, 7, 1)],
+        nvtx=[("step_5", 0, 1000, 42), (inner, 100, 900, 42)],
+        runtime=[(1, 42, 150, 160)],
+    )
+    tables = _ingest([db_path], tmp_path / "out")
+    assert tables["steps"]["step"].to_list() == [5]
+    assert tables["kernels"].select("step", "scope").rows() == [(5, inner)]

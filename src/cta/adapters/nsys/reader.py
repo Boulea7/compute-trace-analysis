@@ -12,7 +12,6 @@ import contextlib
 import math
 import os
 import pathlib
-import re
 import shutil
 import sqlite3
 import subprocess
@@ -40,10 +39,14 @@ _STEP_RANGES_SCHEMA = {
     "end_ns": pl.Int64,
 }
 
-_STEP_RE = re.compile(
-    r"(?:profilerstep|step|iter|iteration|inference)[#_\s:-]*(\d+)",
-    re.IGNORECASE,
+# "iter" must start a word ("writer_0"); "step" need not ("timestep_4").
+_STEP_PATTERN = (
+    r"(?i)(?:step"
+    r"|(?:^|[\W\d_])(?:iter|iteration|inference)"
+    r"|(?-i:I(?:ter|teration|nference))"
+    r")[#_\s:-]*(\d+)"
 )
+_MAX_STEP = np.iinfo(np.int32).max
 # Tables of which any one marks an SQLite file as an Nsight Systems export.
 _NSYS_MARKER_TABLES = frozenset(
     {
@@ -132,11 +135,6 @@ def _table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
     return {str(row[1]) for row in rows}
 
 
-_STEP_PATTERN = (
-    r"(?i)(?:profilerstep|step|iter|iteration|inference)[#_\s:-]*(\d+)"
-)
-
-
 def _step_pattern_of_texts(
     texts: list[str],
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -149,17 +147,19 @@ def _step_pattern_of_texts(
         texts: The distinct texts.
 
     Returns:
-        A boolean array (the text matches ``_STEP_RE``) and an int64 array of
-        the matched step number (-1 where there is no match).
+        A boolean array (the text names a step) and an int64 array of its
+        number (-1 where there is none). A number too large for the Int32
+        step columns does not name a step.
     """
     digits = pl.Series(texts, dtype=pl.String).str.extract(_STEP_PATTERN, 1)
     is_step = digits.is_not_null().to_numpy()
     number = digits.cast(pl.Int64, strict=False).fill_null(-1).to_numpy().copy()
     # Digits the cast rejects (non-ASCII ones) are read by Python.
     for code in np.flatnonzero(is_step & (number < 0)).tolist():
-        match = _STEP_RE.search(texts[code])
-        number[code] = int(match.group(1)) if match else -1
-    return is_step, number
+        text = digits[code]
+        number[code] = int(text) if len(text) < 19 else _MAX_STEP + 1
+    is_step = is_step & (number <= _MAX_STEP)
+    return is_step, np.where(is_step, number, -1)
 
 
 def _ranges_by_thread(
@@ -663,7 +663,7 @@ def _ingest_process(
     }
 
 
-@plugins.register_adapter("nsys", version="2.8")
+@plugins.register_adapter("nsys", version="2.9")
 class NsysAdapter:
     """Reads Nsight Systems reports and SQLite exports, one per rank.
 
@@ -673,7 +673,7 @@ class NsysAdapter:
     """
 
     format_name = "nsys"
-    version = "2.8"
+    version = "2.9"
 
     def detect(self, path: pathlib.Path) -> bool:
         """Returns whether a file is an Nsight Systems report or export.
