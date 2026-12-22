@@ -68,6 +68,8 @@
 - GOAL text: a `/*` inside a `//` or `#` comment no longer hides the rest of the file, and a line may hold several block comments (#28).
 - `energy`: energy per query is the whole run's energy divided by the whole run's query count. `--warmup-steps` and `--max-steps` used to cut the query count but not the energy, because the telemetry has no clock in common with the steps, so the result could be off by 10x or more. Peak power on a multi-device run is now the sum of each device's peak, so it can no longer be below average power. Energy is read from the counter's range, so a counter that starts above zero or samples out of time order no longer skew it (#18).
 
+- `cta profile` now prints bracketed bundle labels and output paths literally instead of parsing them as Rich markup. It also counts rows at the exact table paths, so a bracketed path is not interpreted as a glob (#116).
+
 ## 0.1.0 - 2026-12-16
 
 ### Trace adapters and ingestion
