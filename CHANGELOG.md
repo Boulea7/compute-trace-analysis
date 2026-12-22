@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A bracketed bundle label such as `run[/v1]` could crash `cta profile`, while a label such as `[red]` could disappear from the table title. Labels and output paths now print literally. Row counts also use exact Parquet paths, so adapter-backed profilers such as Kineto can write bundles to bracketed directories (#116).
+
 - Terminal reports used to interpret bracketed labels and model names as Rich markup, which could crash report rendering. Report text now prints literally while keeping the existing colors. Table titles now show the aspect name in brackets, which Rich used to drop as a tag (#38).
 
 - The `critical_path` aspect counted a point-to-point transfer twice in `cp_comm_mb` when both its send and its receive were on the critical path, since each end adds its full size, so a 10 MB send reported 20 MB. On a real 2-rank NCCL capture of four 16 MiB sends, it reported 83.9 MB instead of 67.1 MB. A transfer now counts once, whether one or both of its ends are on the path. A receive that has no matching send in the trace still counts its own bytes. `DagGraph` has a new `matched_send` field after `size_bytes`, and the Cython `solve_dag` takes it as a new argument. `tests/real_traces.json` adds that 2-rank capture, made with `scripts/e2e/p2p.py` (#22).
@@ -67,8 +69,6 @@
 - `cta compare` no longer compares the candidate with itself when two inputs have the same name, such as `baseline/run` and `candidate/run`, and `--labels` gives them different labels. `run_comparison` and manifests now reject groups that share an id (#8).
 - GOAL text: a `/*` inside a `//` or `#` comment no longer hides the rest of the file, and a line may hold several block comments (#28).
 - `energy`: energy per query is the whole run's energy divided by the whole run's query count. `--warmup-steps` and `--max-steps` used to cut the query count but not the energy, because the telemetry has no clock in common with the steps, so the result could be off by 10x or more. Peak power on a multi-device run is now the sum of each device's peak, so it can no longer be below average power. Energy is read from the counter's range, so a counter that starts above zero or samples out of time order no longer skew it (#18).
-
-- `cta profile` now prints bracketed bundle labels and output paths literally instead of parsing them as Rich markup. It also counts rows at the exact table paths, so a bracketed path is not interpreted as a glob (#116).
 
 ## 0.1.0 - 2026-12-16
 
