@@ -77,7 +77,7 @@ def _resolve_table_path(
     return resolved
 
 
-@plugins.register_adapter("cta", version="1.0")
+@plugins.register_adapter("cta", version="1.1")
 class CtaBundleAdapter:
     """Reads canonical CTA Parquet bundles (``cta_profile.json``).
 
@@ -87,7 +87,7 @@ class CtaBundleAdapter:
     """
 
     format_name = "cta"
-    version = "1.0"
+    version = "1.1"
 
     def detect(self, path: pathlib.Path) -> bool:
         """Returns whether ``path`` is a canonical CTA profile manifest.
@@ -171,7 +171,7 @@ class CtaBundleAdapter:
             for table_name, entry in manifest["tables"].items():
                 src = _resolve_table_path(manifest_path, table_name, entry)
                 frames_by_table.setdefault(str(table_name), []).append(
-                    pl.read_parquet(src)
+                    pl.read_parquet(src, glob=False)
                 )
         merged = {
             table_name: (
