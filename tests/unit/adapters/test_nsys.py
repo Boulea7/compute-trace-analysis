@@ -412,3 +412,60 @@ def test_detect_closes_its_connection(
     for connection in opened:
         with pytest.raises(sqlite3.ProgrammingError, match="closed"):
             connection.execute("SELECT 1")
+
+
+def _replace_gpu_metrics(
+    db_path: pathlib.Path, table: str, column: str, values: list[str | None]
+) -> pathlib.Path:
+    """Replaces an export's GPU metrics with one text column of values."""
+    nsys_fixture.write_sqlite(db_path)
+    with contextlib.closing(sqlite3.connect(db_path)) as connection:
+        connection.execute("DROP TABLE GPU_METRICS")
+        connection.execute(f"CREATE TABLE {table} ({column} TEXT)")
+        connection.executemany(
+            f"INSERT INTO {table} VALUES (?)", [(value,) for value in values]
+        )
+        connection.commit()
+    return db_path
+
+
+@pytest.mark.parametrize(
+    ("table", "column"),
+    [
+        ("GENERIC_EVENTS", "data"),
+        ("GENERIC_EVENT", "value"),
+        ("GPU_METRICS", "value"),
+        ("GPU_METRICS", "data"),
+    ],
+)
+def test_text_gpu_metrics_skip_values_that_are_not_numbers(
+    tmp_path: pathlib.Path, table: str, column: str
+) -> None:
+    event = {
+        "SM Active": "45.5",
+        "GR Active": 80,
+        "Device": "GPU 0",
+        "Unit": None,
+        "Range": [0, 100],
+        "Idle": "nan",
+        "Huge": 10**400,
+    }
+    values = [str(event), None, "not a dict", "{[1]: 2}"]
+    db_path = _replace_gpu_metrics(tmp_path / "t.sqlite", table, column, values)
+    metrics = _ingest([db_path], tmp_path / "out")["gpu_metrics"]
+    assert metrics.select("metric_name", "value").rows() == [
+        ("SM Active", 45.5),
+        ("GR Active", 80.0),
+    ]
+
+
+@pytest.mark.parametrize("table", ["GENERIC_EVENTS", "GPU_METRICS"])
+def test_metric_table_without_a_text_column_gives_no_samples(
+    tmp_path: pathlib.Path, table: str
+) -> None:
+    db_path = _replace_gpu_metrics(
+        tmp_path / "t.sqlite", table, "typeId", ["1"]
+    )
+    tables = _ingest([db_path], tmp_path / "out")
+    assert tables["gpu_metrics"].is_empty()
+    assert tables["kernels"].height

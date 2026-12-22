@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import math
 import os
 import pathlib
 import re
@@ -306,8 +307,8 @@ def _text_gpu_metrics(
     Reads the legacy ``GPU_METRICS`` table of dict-strings, or
     ``GENERIC_EVENTS``/``GENERIC_EVENT`` dict-strings. The modern table form
     is read by the SQLite parser.
-    Dict-strings that do not parse are skipped; a legacy sample without a
-    timestamp gets its row index.
+    Dict-strings that do not parse and values that are not finite numbers
+    are skipped; a legacy sample without a timestamp gets its row index.
 
     Args:
         conn: The open export.
@@ -322,15 +323,27 @@ def _text_gpu_metrics(
         """Adds one sample per entry of a dict-string, if it parses."""
         try:
             parsed = ast.literal_eval(str(raw))
-        except (ValueError, SyntaxError):
+        except (
+            ValueError,
+            TypeError,
+            SyntaxError,
+            MemoryError,
+            RecursionError,
+        ):
             return
         if isinstance(parsed, dict):
-            for metric_name, value in parsed.items():
+            for metric_name, raw_value in parsed.items():
+                try:
+                    value = float(raw_value)
+                except (ValueError, TypeError, OverflowError):
+                    continue
+                if not math.isfinite(value):
+                    continue
                 samples.append(
                     {
                         "metric_name": str(metric_name),
                         "timestamp_ns": timestamp_ns,
-                        "value": float(value),
+                        "value": value,
                         "rank": 0,
                     }
                 )
@@ -351,14 +364,14 @@ def _text_gpu_metrics(
         generic_table = (
             "GENERIC_EVENTS" if "GENERIC_EVENTS" in tables else "GENERIC_EVENT"
         )
-        value_column = (
-            "data" if "data" in _table_columns(conn, generic_table) else "value"
-        )
-        rows = conn.execute(
-            f"SELECT {value_column} FROM {generic_table}"
-        ).fetchall()
-        for row_index, (raw_value,) in enumerate(rows):
-            add_metric_dict(raw_value, row_index)
+        generic_columns = _table_columns(conn, generic_table)
+        if "data" in generic_columns or "value" in generic_columns:
+            value_column = "data" if "data" in generic_columns else "value"
+            rows = conn.execute(
+                f"SELECT {value_column} FROM {generic_table}"
+            ).fetchall()
+            for row_index, (raw_value,) in enumerate(rows):
+                add_metric_dict(raw_value, row_index)
     if samples:
         return pl.DataFrame(samples, schema=table_schemas.GPU_METRICS)
     return pl.DataFrame(schema=table_schemas.GPU_METRICS)

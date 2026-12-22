@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- An Nsight Systems export that keeps GPU metrics as text crashed on entries that are not numbers, such as a device name, or when its metric table had neither a `data` nor a `value` column. Such entries are now skipped, as are NaN and infinite values, and an export without either column has no GPU metrics (#45).
+
 - Checking whether a `.sqlite` file is an Nsight Systems export left the database open. It is now closed, also when the file is not a database (#45).
 
 - An Nsight Systems export with `#`, `?` or an escape such as `%20` in its path was not recognized in a directory, and naming the file itself failed too. With `#` or `?`, CTA opened the path cut off at that character, which created an empty database there. Such paths now work (#45).
