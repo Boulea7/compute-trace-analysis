@@ -232,6 +232,8 @@ def innermost_range(
         -1 where no range contains it.
     """
     range_ids = np.full(len(query_ns), -1, dtype=np.int64)
+    if not len(thread_ranges.starts):
+        return range_ids
     latest = np.searchsorted(thread_ranges.starts, query_ns, side="right") - 1
     has_latest = latest >= 0
     safe_latest = np.where(has_latest, latest, 0)
@@ -438,12 +440,6 @@ def assign_ranges(
     Returns:
         The global range id per activity, or -1 when no range contains it.
     """
-    # Empty threads cannot enclose an activity or participate in the fallback.
-    threads = {
-        thread_id: thread
-        for thread_id, thread in threads.items()
-        if thread.starts.size
-    }
     range_ids = np.full(len(gpu_ns), -1, dtype=np.int64)
     launch_ns = _integer_launches(launch_ns)
     known = launch_ns != -1
@@ -454,7 +450,7 @@ def assign_ranges(
                 thread, launch_ns[is_on_thread]
             )
     is_unassigned = range_ids < 0
-    if is_unassigned.any() and threads:
+    if is_unassigned.any() and len(gpu_start_ns):
         query_t = launch_or_start(
             launch_ns[is_unassigned], gpu_ns[is_unassigned]
         )
