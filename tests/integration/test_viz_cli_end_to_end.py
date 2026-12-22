@@ -8,8 +8,11 @@ scripts, less common input formats, and single-trace analysis and plots.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 import pathlib
+import re
 import runpy
+from typing import Any
 
 import pytest
 from typer import testing
@@ -17,6 +20,10 @@ from typer import testing
 import cta
 from cta.cli import app as cli_app
 from cta.ingest import manifest
+from cta.viz import context
+from cta.viz import ir
+from cta.viz import plots
+from cta.viz import registry as viz_registry
 from tests._fixtures import chakra
 from tests._fixtures import goal
 from tests._fixtures import jtop
@@ -574,3 +581,82 @@ def test_cli_plot_kinds_and_static_rendering(
             ],
         )
         assert res.exit_code == 0, res.output
+
+
+@pytest.mark.parametrize("out_dir", ["plots[/v1]", "plots[red]x"])
+def test_plot_all_prints_bracketed_paths_literally(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    out_dir: str,
+) -> None:
+    trace = tmp_path / "ncu.csv"
+    ncu.write_csv(trace, sm_pct=34.0, dram_pct=85.0)
+    monkeypatch.chdir(tmp_path)
+    result = cli_runner.invoke(
+        cli_app.app,
+        [
+            "plot",
+            str(trace),
+            "--kind",
+            "all",
+            "--format",
+            "svg",
+            "--out-dir",
+            out_dir,
+            "--cache-dir",
+            str(tmp_path / "cache"),
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    figures = sorted(pathlib.Path(out_dir).glob("*.svg"))
+    assert len(figures) > 1
+    assert pathlib.Path(out_dir, "roofline.svg") in figures
+    plain_output = re.sub(r"\x1b\[[0-9;]*m", "", result.stdout)
+    for figure in figures:
+        assert figure.stat().st_size > 0
+        assert f"Saved figure: {figure}" in plain_output
+
+
+@pytest.mark.parametrize(
+    "message", ["missing [/v1] data", "missing [red] data"]
+)
+def test_plot_all_prints_skip_reason_literally(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    message: str,
+) -> None:
+    trace = tmp_path / "ncu.csv"
+    ncu.write_csv(trace, sm_pct=34.0, dram_pct=85.0)
+    monkeypatch.chdir(tmp_path)
+    original_build_chart = plots.build_chart
+
+    def build_chart(
+        ctx: context.DataContext,
+        kind: str,
+        options: Mapping[str, Any] | None = None,
+    ) -> tuple[ir.Chart, dict[str, Any]]:
+        if kind == "breakdown":
+            raise viz_registry.NotApplicableError(message)
+        return original_build_chart(ctx, kind, options)
+
+    monkeypatch.setattr(plots, "build_chart", build_chart)
+    result = cli_runner.invoke(
+        cli_app.app,
+        [
+            "plot",
+            str(trace),
+            "--kind",
+            "all",
+            "--format",
+            "svg",
+            "--out-dir",
+            "plots",
+            "--cache-dir",
+            str(tmp_path / "cache"),
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    plain_output = re.sub(r"\x1b\[[0-9;]*m", "", result.stdout)
+    assert f"skipped breakdown: {message}" in plain_output
+    assert not pathlib.Path("plots/breakdown.svg").exists()
+    assert pathlib.Path("plots/roofline.svg").is_file()
