@@ -74,6 +74,7 @@ def test_chakra_et_multirank_comparison(tmp_path: pathlib.Path) -> None:
     critical_path = _summary_by_metric(report, "critical_path")
     assert critical_path["critical_path_us"]["delta_pct"] > 50.0
     assert critical_path["dag_depth"]["baseline"] == pytest.approx(4.0)
+    assert critical_path["dag_depth"]["unit"] == "nodes"
 
     comm = _summary_by_metric(report, "collectives")
     assert comm["total_comm_mb"]["delta_pct"] == pytest.approx(300.0)

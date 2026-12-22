@@ -65,11 +65,12 @@ def _per_trial(ops: pl.DataFrame) -> Iterator[pl.DataFrame]:
 
 
 def _pooled(ops: pl.DataFrame) -> pl.DataFrame:
-    """Sums one series over its trials: per API, operation and bucket."""
+    """Averages one series over its trials: per API, operation and bucket."""
+    trials = ops["trial"].n_unique()
     return (
         pl.concat([network.per_operation(t) for t in _per_trial(ops)])
         .group_by("api", "op", "bucket")
-        .agg(pl.exclude("api", "op", "bucket").sum())
+        .agg(pl.exclude("api", "op", "bucket").sum() / trials)
     )
 
 
@@ -163,7 +164,7 @@ def network_bandwidth(
         "value": registry.Opt(
             "str",
             "bytes",
-            "What each cell sums: megabytes, calls, or milliseconds.",
+            "What each cell holds per trial: megabytes, calls, or ms.",
             _MATRIX_VALUES,
         ),
     },
@@ -189,12 +190,15 @@ def network_matrix(
     column = {"bytes": "bytes", "calls": "bytes", "time_ms": "duration_ns"}[
         value
     ]
+    trials = ops.group_by("label").agg(pl.col("trial").n_unique().alias("n"))
     cells = (
         sends.group_by("label", "rank", "peer")
         .agg(
             pl.col(column).sum().alias("total"),
             pl.len().alias("calls"),
         )
+        .join(trials, on="label")
+        .with_columns(pl.col("total", "calls") / pl.col("n"))
         .with_columns(
             (
                 pl.col("calls") if value == "calls" else pl.col("total") / 1e6

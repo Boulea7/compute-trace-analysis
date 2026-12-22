@@ -351,15 +351,18 @@ def compare_entity_tables(
     key_column: str,
     value_column: str,
     count_column: str | None = None,
+    lower_is_better: bool = True,
 ) -> pl.DataFrame:
     """Outer-joins per-entity totals across groups.
 
     Entities are kernels, op families, layers, collectives and the like.
     Values missing in a group become 0. With two groups the result gets
-    ``delta``, ``delta_pct`` (100 for an entity new in the candidate) and
-    ``speedup`` = baseline / candidate, sorted by absolute delta; with one
-    group a ``share_pct`` of the total, sorted by value; with more groups
-    it is sorted by the first group's value. All sorts are descending.
+    ``delta``, ``delta_pct`` (100 for an entity new in the candidate) and a
+    direction-aware ``speedup`` (above 1 means the candidate is better:
+    baseline / candidate, or candidate / baseline for a value where higher
+    is better), sorted by absolute delta; with one group a ``share_pct`` of
+    the total, sorted by value; with more groups it is sorted by the first
+    group's value. All sorts are descending.
 
     Args:
         group_labels: Group labels; each names a value column.
@@ -368,6 +371,8 @@ def compare_entity_tables(
         value_column: Column with the value to compare.
         count_column: Optional count column, copied as ``<label>_count`` from
             the groups that have it.
+        lower_is_better: Whether a smaller value is better, as for time; False
+            for a value such as bandwidth.
 
     Returns:
         One row per entity: ``key_column``, one value column per group label
@@ -409,14 +414,17 @@ def compare_entity_tables(
     if len(group_labels) == 2:
         baseline = pl.col(group_labels[0])
         candidate = pl.col(group_labels[1])
+        numerator, denominator = (
+            (baseline, candidate) if lower_is_better else (candidate, baseline)
+        )
         merged = merged.with_columns(
             (candidate - baseline).alias("delta"),
             pl.when(baseline.abs() > _NEAR_ZERO)
             .then((candidate - baseline) / baseline * 100.0)
             .otherwise(pl.when(candidate > 0).then(100.0).otherwise(0.0))
             .alias("delta_pct"),
-            pl.when(candidate.abs() > _NEAR_ZERO)
-            .then(baseline / candidate)
+            pl.when(denominator.abs() > _NEAR_ZERO)
+            .then(numerator / denominator)
             .otherwise(1.0)
             .alias("speedup"),
         ).sort(pl.col("delta").abs(), descending=True)

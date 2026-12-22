@@ -1,6 +1,7 @@
 # cython: language_level=3, boundscheck=False, wraparound=False, cdivision=True, initializedcheck=False
 """Execution-graph edge indexing and critical-path DAG solver."""
 
+from libc.math cimport isfinite
 from libc.stdint cimport int32_t, int64_t, uint8_t, uint32_t, uint64_t
 from libc.stdlib cimport calloc, free, malloc, qsort, realloc
 from libc.string cimport memcpy, memset
@@ -581,15 +582,23 @@ def solve_dag(
     const uint8_t[::1] is_comm,
     const uint8_t[::1] is_compute,
     const int64_t[::1] size_bytes,
+    const int64_t[::1] matched_send,
     const uint32_t[::1] edge_src,
     const uint32_t[::1] edge_dst,
 ) -> dict[str, object]:
-    """Solves the critical path, depth and per-node slack of an execution DAG."""
+    """Solves the critical path, depth and per-node slack of an execution DAG.
+
+    Nodes on a cycle are ordered by a depth-first search, and the edges that
+    point back to an earlier node in that order are left out. A receive
+    whose ``matched_send`` is on the critical path adds no bytes: the send
+    counts them. ``matched_send`` is -1 for every other vertex.
+    """
     cdef Py_ssize_t n = weights.shape[0]
     if (
         is_comm.shape[0] != n
         or is_compute.shape[0] != n
         or size_bytes.shape[0] != n
+        or matched_send.shape[0] != n
     ):
         raise ValueError("per-vertex arrays must have the same length")
     cdef Py_ssize_t m = edge_src.shape[0]
@@ -609,6 +618,12 @@ def solve_dag(
         }
     if <uint64_t>n > 0xFFFFFFFFULL:
         raise ValueError("too many vertices")
+    cdef Py_ssize_t i
+    for i in range(n):
+        if not isfinite(weights[i]):
+            raise ValueError("weights must be finite")
+        if matched_send[i] < -1 or matched_send[i] >= n:
+            raise ValueError("matched_send must be -1 or a vertex")
 
     cdef uint64_t* row_ptr = <uint64_t*>calloc(<size_t>(n + 1), sizeof(uint64_t))
     cdef uint64_t* cursor = <uint64_t*>malloc(<size_t>n * sizeof(uint64_t))
@@ -620,8 +635,11 @@ def solve_dag(
     cdef double* earliest_finish = <double*>malloc(<size_t>n * sizeof(double))
     cdef double* latest_finish = <double*>malloc(<size_t>n * sizeof(double))
     cdef int32_t* depth = <int32_t*>malloc(<size_t>n * sizeof(int32_t))
+    cdef int32_t* hops = <int32_t*>malloc(<size_t>n * sizeof(int32_t))
     cdef int64_t* parent = <int64_t*>malloc(<size_t>n * sizeof(int64_t))
     cdef uint32_t* order = <uint32_t*>malloc(<size_t>n * sizeof(uint32_t))
+    cdef uint32_t* position = <uint32_t*>malloc(<size_t>n * sizeof(uint32_t))
+    cdef uint32_t* stack = <uint32_t*>malloc(<size_t>n * sizeof(uint32_t))
     cdef uint8_t* flags = <uint8_t*>calloc(<size_t>n, sizeof(uint8_t))
 
     if (
@@ -633,8 +651,11 @@ def solve_dag(
         or earliest_finish == NULL
         or latest_finish == NULL
         or depth == NULL
+        or hops == NULL
         or parent == NULL
         or order == NULL
+        or position == NULL
+        or stack == NULL
         or flags == NULL
     ):
         free(row_ptr)
@@ -645,21 +666,25 @@ def solve_dag(
         free(earliest_finish)
         free(latest_finish)
         free(depth)
+        free(hops)
         free(parent)
         free(order)
+        free(position)
+        free(stack)
         free(flags)
         raise MemoryError()
 
-    cdef Py_ssize_t i, u_idx, head, order_len = 0, sink = 0
+    cdef Py_ssize_t u_idx, head, order_len = 0, sink = 0, tail, top
     cdef uint32_t u, v
     cdef uint64_t e, write = 0, row_begin = 0, row_end, row_len, kept, j, num_edges = 0
     cdef uint64_t unordered = 0, zero_slack = 0
-    cdef int32_t u_depth, max_depth = 0
+    cdef int32_t u_depth, u_hops, max_depth = 0
     cdef double u_finish, makespan = 0.0, min_start, start_val, tol, slack
     cdef double slack_sum = 0.0, slack_comp = 0.0
     cdef double cp_compute = 0.0, cp_compute_comp = 0.0
     cdef double cp_comm = 0.0, cp_comm_comp = 0.0
-    cdef int64_t cp_comm_bytes = 0, cur_parent
+    cdef int64_t cp_comm_bytes = 0, cur_parent, sent_by
+    cdef Py_ssize_t path_len = 0, step
     cdef bint bad_edge = False
     cdef bint later, tied
 
@@ -700,28 +725,74 @@ def solve_dag(
                 row_ptr[n] = write
                 num_edges = write
 
-                # 2. Forward pass: Kahn's algorithm with longest-path DP.
+                # 2. Kahn order, then DFS reverse postorder for nodes on or behind a cycle.
                 for e in range(num_edges):
                     in_degree[successors[e]] += 1
                 for u_idx in range(n):
-                    earliest_finish[u_idx] = weights[u_idx]
-                    depth[u_idx] = 1
-                    parent[u_idx] = -1
                     if in_degree[u_idx] == 0:
                         order[order_len] = <uint32_t>u_idx
                         order_len += 1
-
                 head = 0
                 while head < order_len:
                     u = order[head]
                     head += 1
-                    u_finish = earliest_finish[u]
-                    u_depth = depth[u]
                     for e in range(row_ptr[u], row_ptr[u + 1]):
                         v = successors[e]
+                        in_degree[v] -= 1
+                        if in_degree[v] == 0:
+                            order[order_len] = v
+                            order_len += 1
+
+                unordered = <uint64_t>(n - order_len)
+                if order_len < n:
+                    for i in range(order_len):
+                        flags[order[i]] = 1
+                    tail = n
+                    for u_idx in range(n):
+                        if flags[u_idx]:
+                            continue
+                        flags[u_idx] = 1
+                        cursor[u_idx] = row_ptr[u_idx]
+                        stack[0] = <uint32_t>u_idx
+                        top = 1
+                        while top > 0:
+                            u = stack[top - 1]
+                            if cursor[u] < row_ptr[u + 1]:
+                                v = successors[cursor[u]]
+                                cursor[u] += 1
+                                if not flags[v]:
+                                    flags[v] = 1
+                                    cursor[v] = row_ptr[v]
+                                    stack[top] = v
+                                    top += 1
+                            else:
+                                top -= 1
+                                tail -= 1
+                                order[tail] = u
+                    memset(flags, 0, <size_t>n)
+                for i in range(n):
+                    position[order[i]] = <uint32_t>i
+
+                # 3. Forward pass: longest-path DP in that order.
+                for u_idx in range(n):
+                    earliest_finish[u_idx] = weights[u_idx]
+                    depth[u_idx] = 1
+                    hops[u_idx] = 1
+                    parent[u_idx] = -1
+                for i in range(n):
+                    u = order[i]
+                    u_finish = earliest_finish[u]
+                    u_depth = depth[u]
+                    u_hops = hops[u]
+                    for e in range(row_ptr[u], row_ptr[u + 1]):
+                        v = successors[e]
+                        if position[v] <= <uint32_t>i:
+                            continue
+                        if u_hops + 1 > hops[v]:
+                            hops[v] = u_hops + 1
                         later = u_finish > earliest_start[v]
                         tied = u_finish == earliest_start[v]
-                        if later or (
+                        if parent[v] == -1 or later or (
                             tied
                             and (
                                 u_depth + 1 > depth[v]
@@ -735,31 +806,17 @@ def solve_dag(
                             earliest_finish[v] = u_finish + weights[v]
                             depth[v] = u_depth + 1
                             parent[v] = <int64_t>u
-                        in_degree[v] -= 1
-                        if in_degree[v] == 0:
-                            order[order_len] = v
-                            order_len += 1
-
-                unordered = <uint64_t>(n - order_len)
-                if order_len < n:
-                    for i in range(order_len):
-                        flags[order[i]] = 1
-                    for u_idx in range(n):
-                        if not flags[u_idx]:
-                            order[order_len] = <uint32_t>u_idx
-                            order_len += 1
-                    memset(flags, 0, <size_t>n)
 
                 sink = 0
-                max_depth = depth[0]
+                max_depth = hops[0]
                 for u_idx in range(1, n):
                     if earliest_finish[u_idx] > earliest_finish[sink]:
                         sink = u_idx
-                    if depth[u_idx] > max_depth:
-                        max_depth = depth[u_idx]
+                    if hops[u_idx] > max_depth:
+                        max_depth = hops[u_idx]
                 makespan = earliest_finish[sink]
 
-                # 3. Backward pass: latest finish times.
+                # 4. Backward pass: latest finish times.
                 for u_idx in range(n):
                     latest_finish[u_idx] = makespan
                 for i in range(n - 1, -1, -1):
@@ -769,12 +826,14 @@ def solve_dag(
                     min_start = makespan
                     for e in range(row_ptr[u], row_ptr[u + 1]):
                         v = successors[e]
+                        if position[v] <= <uint32_t>i:
+                            continue
                         start_val = latest_finish[v] - weights[v]
                         if start_val < min_start:
                             min_start = start_val
                     latest_finish[u] = min_start
 
-                # 4. Slack statistics with Neumaier compensated summation.
+                # 5. Slack statistics with Neumaier compensated summation.
                 tol = makespan * 1e-9
                 if tol < 1e-6:
                     tol = 1e-6
@@ -786,7 +845,7 @@ def solve_dag(
                     if slack <= tol:
                         zero_slack += 1
 
-                # 5. Walk critical chain from sink back to a source.
+                # 6. Walk critical chain from sink back to a source.
                 cur_parent = <int64_t>sink
                 while cur_parent != -1 and not flags[cur_parent]:
                     flags[cur_parent] = 1
@@ -798,7 +857,16 @@ def solve_dag(
                         _neumaier_add(
                             &cp_comm, &cp_comm_comp, weights[cur_parent]
                         )
-                        cp_comm_bytes += size_bytes[cur_parent]
+                    path_len += 1
+                    cur_parent = parent[cur_parent]
+
+                # 7. Bytes of the path's comm ops; a send's receive adds none.
+                cur_parent = <int64_t>sink
+                for step in range(path_len):
+                    if is_comm[cur_parent]:
+                        sent_by = matched_send[cur_parent]
+                        if sent_by < 0 or not flags[sent_by]:
+                            cp_comm_bytes += size_bytes[cur_parent]
                     cur_parent = parent[cur_parent]
 
         if bad_edge:
@@ -823,7 +891,10 @@ def solve_dag(
         free(earliest_finish)
         free(latest_finish)
         free(depth)
+        free(hops)
         free(parent)
         free(order)
+        free(position)
+        free(stack)
         free(flags)
 

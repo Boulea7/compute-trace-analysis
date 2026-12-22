@@ -167,7 +167,7 @@ def _bundle_from_directory(
     for metadata_name in _BUNDLE_METADATA_NAMES:
         metadata_path = bundle_dir / metadata_name
         if metadata_path.exists():
-            metadata_text = metadata_path.read_text()
+            metadata_text = metadata_path.read_text(encoding="utf-8")
             loaded = (
                 yaml.safe_load(metadata_text)
                 if metadata_path.suffix != ".json"

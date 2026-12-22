@@ -22,6 +22,7 @@ _TIMELINE_OVERLAP_SERIES = (
 _CRITICAL_PATH_SERIES = (
     ("CP compute", "cp_compute_us"),
     ("CP exposed comm", "cp_exposed_comm_us"),
+    ("CP other", "cp_other_us"),
 )
 
 # Summary metrics tried, in order, when no metric is requested for `scaling`.

@@ -53,11 +53,13 @@ class NetworkAspect(plugins.Aspect):
         Returns:
             Summary metrics per API, operation and size bucket, and two detail
             tables: time by API, and bus bandwidth by operation and bucket
-            with the APIs pooled, for groups that each ran one library.
+            with the APIs pooled, for groups that each ran one library. Time
+            is per (rank, device) endpoint and leaves out posted calls; the
+            detail tables are means over the trials that recorded each key.
         """
         labels = [group.label for group in groups]
         trials: list[dict[str, list[float]]] = []
-        per_api: list[pl.DataFrame] = []
+        per_trial: list[list[pl.DataFrame]] = []
         for group in groups:
             metrics: dict[str, list[float]] = {}
             group_rows: list[pl.DataFrame] = []
@@ -65,15 +67,11 @@ class NetworkAspect(plugins.Aspect):
                 ops = _read_ops(table_paths, config)
                 if ops.is_empty():
                     continue
-                per_key = network.per_operation(ops)
+                per_key = _per_key(ops)
                 group_rows.append(per_key)
                 _add_trial_metrics(metrics, ops, per_key)
             trials.append(metrics)
-            per_api.append(
-                pl.concat(group_rows)
-                if group_rows
-                else pl.DataFrame(schema=network.PER_OPERATION_SCHEMA)
-            )
+            per_trial.append(group_rows)
 
         summary = stats.compare_scalar_metrics(
             _metric_specs(trials), labels, trials, alpha=config.alpha
@@ -81,7 +79,10 @@ class NetworkAspect(plugins.Aspect):
         details = {
             "by_api": stats.compare_entity_tables(
                 labels,
-                [_totals(rows, "api", "op", "bucket") for rows in per_api],
+                [
+                    _mean_over_trials([_totals(t) for t in rows], "duration_ms")
+                    for rows in per_trial
+                ],
                 key_column="key",
                 value_column="duration_ms",
                 count_column="calls",
@@ -90,10 +91,14 @@ class NetworkAspect(plugins.Aspect):
             # lines up with a group that ran another.
             "by_operation": stats.compare_entity_tables(
                 labels,
-                [_bandwidth(rows) for rows in per_api],
+                [
+                    _mean_over_trials([_bandwidth(t) for t in rows], "busbw")
+                    for rows in per_trial
+                ],
                 key_column="key",
                 value_column="busbw",
                 count_column="calls",
+                lower_is_better=False,
             ),
         }
         return models.AspectResult(
@@ -112,29 +117,61 @@ def _read_ops(
         key = f"{trace_format}.network_ops"
         if key not in table_paths:
             continue
-        ops = cache.read_table(table_paths[key])
         steps_key = f"{trace_format}.steps"
-        if steps_key in table_paths:
-            _, ops = step_slicing.slice_steps_and_kernels(
-                cache.read_table(table_paths[steps_key]), ops, config
-            )
-        return ops
+        steps = (
+            cache.read_table(table_paths[steps_key])
+            if steps_key in table_paths
+            else None
+        )
+        return step_slicing.slice_network_ops(
+            steps, cache.read_table(table_paths[key]), config
+        )
     return pl.DataFrame(schema=table_schemas.NETWORK_OPS)
 
 
-def _totals(rows: pl.DataFrame, *parts: str) -> pl.DataFrame:
-    """Sums calls and time over the trials by the joined ``parts``."""
+def _per_key(ops: pl.DataFrame) -> pl.DataFrame:
+    """Adds ``time_ms`` to ``per_operation``: timed call time per endpoint.
+
+    An endpoint is a (rank, device) pair: a GPU, or a rank for host calls.
+    The divisor is the number of endpoints with timed calls of the API, so
+    the buckets of an API add up to its ``comm_time_ms``.
+    """
+    endpoints = (
+        ops.filter(~pl.col("posted"))
+        .group_by("api")
+        .agg(pl.struct("rank", "device").n_unique().alias("endpoints"))
+    )
     return (
-        rows.with_columns(
-            pl.concat_str(list(parts), separator="|").alias("key")
+        network.per_operation(ops)
+        .join(endpoints, on="api", how="left")
+        .with_columns(
+            (pl.col("timed_ns") / pl.col("endpoints").fill_null(1) / 1e6).alias(
+                "time_ms"
+            )
         )
-        .group_by("key")
-        .agg(pl.col("calls").sum(), pl.col("duration_ms").sum())
+    )
+
+
+def _mean_over_trials(frames: list[pl.DataFrame], value: str) -> pl.DataFrame:
+    """Averages ``calls`` and ``value`` per key over the trials that have it."""
+    if not frames:
+        return pl.DataFrame(
+            schema={"key": pl.String, "calls": pl.Float64, value: pl.Float64}
+        )
+    return pl.concat(frames).group_by("key").agg(pl.col("calls", value).mean())
+
+
+def _totals(rows: pl.DataFrame) -> pl.DataFrame:
+    """One trial's calls and per-endpoint time by API, operation and bucket."""
+    return rows.select(
+        pl.concat_str(["api", "op", "bucket"], separator="|").alias("key"),
+        "calls",
+        pl.col("time_ms").alias("duration_ms"),
     )
 
 
 def _bandwidth(rows: pl.DataFrame) -> pl.DataFrame:
-    """Pools the APIs: bus bandwidth in GB/s per operation and bucket."""
+    """Pools one trial's APIs: bus bandwidth per operation and bucket."""
     return (
         rows.with_columns(
             pl.concat_str(["op", "bucket"], separator="|").alias("key")
@@ -143,9 +180,10 @@ def _bandwidth(rows: pl.DataFrame) -> pl.DataFrame:
         .agg(
             pl.col("calls").sum(),
             pl.col("weighted_bytes").sum(),
+            pl.col("timed_bytes").sum(),
             pl.col("timed_ns").sum(),
         )
-        .filter(pl.col("timed_ns") > 0)
+        .filter(pl.col("timed_bytes") > 0, pl.col("timed_ns") > 0)
         .select(
             "key",
             "calls",
@@ -158,22 +196,16 @@ def _add_trial_metrics(
     metrics: dict[str, list[float]], ops: pl.DataFrame, per_key: pl.DataFrame
 ) -> None:
     """Appends one trial's values to the metric lists."""
-    timed = ops.filter(~pl.col("posted"))
-    for (api,), rows in ops.group_by("api"):
-        per_rank_ns = (
-            timed.filter(pl.col("api") == api)
-            .group_by("rank")
-            .agg(pl.col("duration_ns").sum())
-        )
+    for (api,), rows in per_key.group_by("api"):
         metrics.setdefault(f"comm_time_ms|{api}", []).append(
-            float(per_rank_ns["duration_ns"].to_numpy().mean() / 1e6)
-            if per_rank_ns.height
-            else 0.0
+            int(rows["timed_ns"].sum()) / (rows["endpoints"][0] or 1) / 1e6
         )
-        metrics.setdefault(f"comm_calls|{api}", []).append(float(rows.height))
+        metrics.setdefault(f"comm_calls|{api}", []).append(
+            float(rows["calls"].sum())
+        )
     for row in per_key.iter_rows(named=True):
         key = f"{row['api']}|{row['op']}|{row['bucket']}"
-        metrics.setdefault(f"time_ms|{key}", []).append(row["duration_ms"])
+        metrics.setdefault(f"time_ms|{key}", []).append(row["time_ms"])
         if row["timed_bytes"] > 0 and row["timed_ns"] > 0:
             algbw = row["timed_bytes"] / row["timed_ns"]
             busbw = row["weighted_bytes"] / row["timed_ns"]

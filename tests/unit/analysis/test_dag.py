@@ -2,7 +2,7 @@
 
 Covers critical-path makespan, depth, slack statistics, deterministic
 tie-breaking (lowest predecessor vertex id on tied finish time and depth),
-cycle handling, and edge-index resolution.
+cycle handling, bad durations, null ids and edge-index resolution.
 """
 
 from __future__ import annotations
@@ -150,6 +150,77 @@ def test_a_send_and_receive_split_the_nominal_cost() -> None:
     assert stats.critical_path_ns == pytest.approx(2 * half)
 
 
+def test_a_transfer_with_both_ends_on_the_path_counts_once() -> None:
+    stats = _solve(
+        [
+            (0, 0, "comm_send", 0, 10_000_000, 0, 1, 1),
+            (1, 0, "comm_recv", 0, 10_000_000, 0, 1, 1),
+        ],
+        [],
+    )
+    assert stats.dag_depth == 2
+    assert stats.cp_comm_bytes == 10_000_000
+
+
+def test_a_transfer_counts_once_when_its_send_is_further_back() -> None:
+    stats = _solve(
+        [
+            (0, 1, "comm_send", 5, 64, 0, 1, 1),
+            (0, 2, "comm_send", 5, 32, 0, 1, 2),
+            (1, 1, "comm_recv", 5, 32, 0, 1, 2),
+            (1, 2, "comm_recv", 5, 64, 0, 1, 1),
+        ],
+        [(0, 1, 2), (1, 1, 2)],
+    )
+    assert (stats.critical_path_ns, stats.dag_depth) == (20, 4)
+    assert stats.cp_comm_bytes == 96
+
+
+def test_a_path_through_only_the_send_counts_the_transfer() -> None:
+    stats = _solve(
+        [
+            (0, 1, "comm_send", 5, 64, 0, 1, 3),
+            (0, 2, "compute", 100, 0),
+            (1, 1, "comm_recv", 5, 64, 0, 1, 3),
+        ],
+        [(0, 1, 2)],
+    )
+    assert stats.critical_path_ns == 105
+    assert stats.cp_comm_bytes == 64
+
+
+def test_a_path_into_a_receive_from_its_rank_counts_the_transfer() -> None:
+    stats = _solve(
+        [
+            (0, 1, "comm_send", 5, 64, 0, 1, 3),
+            (1, 1, "compute", 100, 0),
+            (1, 2, "comm_recv", 5, 64, 0, 1, 3),
+        ],
+        [(1, 1, 2)],
+    )
+    assert stats.critical_path_ns == 105
+    assert stats.cp_comm_bytes == 64
+
+
+def test_a_receive_without_a_send_counts_its_bytes() -> None:
+    stats = _solve([(1, 1, "comm_recv", 5, 64, 0, 1, 3)], [])
+    assert stats.cp_comm_bytes == 64
+
+
+def test_a_receive_after_a_send_to_another_rank_counts_both() -> None:
+    stats = _solve(
+        [
+            (0, 1, "comm_send", 1, 7, 0, 1, 3),
+            (1, 1, "comm_send", 50, 100, 1, 2, 3),
+            (1, 2, "comm_recv", 5, 7, 0, 1, 3),
+            (2, 1, "comm_recv", 1, 100, 1, 2, 3),
+        ],
+        [(1, 1, 2)],
+    )
+    assert stats.critical_path_ns == 55
+    assert stats.cp_comm_bytes == 107
+
+
 def test_the_kth_send_pairs_with_the_kth_receive_of_a_channel() -> None:
     ops = [
         (0, 1, "comm_send", 5, 8, 0, 1, 3),
@@ -178,6 +249,183 @@ def test_a_cycle_warns_and_still_gives_numbers(
         stats = _solve(ops, edges)
     assert stats.num_nodes == 3
     assert stats.critical_path_ns >= 10
+
+
+def test_depth_counts_nodes_on_the_longest_path_not_the_slowest() -> None:
+    ops = [
+        (0, node_id, "compute", 1000 if node_id == 4 else 1, 0)
+        for node_id in range(1, 8)
+    ]
+    edges = [(0, 1, 2), (0, 2, 3), (0, 3, 5), (0, 4, 5), (0, 5, 6), (0, 6, 7)]
+    stats = _solve(ops, edges)
+    assert stats.dag_depth == 6
+    assert stats.critical_path_ns == 1003
+
+
+@pytest.mark.parametrize("node_ids", [[0, 1, 2, 3, 4], [2, 3, 4, 0, 1]])
+def test_nodes_behind_a_cycle_still_follow_their_predecessors(
+    node_ids: list[int],
+) -> None:
+    ops = [(0, node_id, "compute", 100, 0) for node_id in node_ids]
+    edges = [(0, 0, 1), (0, 1, 0), (0, 1, 2), (0, 2, 3), (0, 3, 4)]
+    with pytest.warns(RuntimeWarning, match="cycle"):
+        stats = _solve(ops, edges)
+    assert (stats.dag_depth, stats.critical_path_ns) == (5, 500)
+    assert (stats.mean_slack_ns, stats.zero_slack_ratio) == (0, 1)
+
+
+def test_an_edge_back_into_a_cycle_does_not_count_in_the_slack() -> None:
+    ops = [
+        (0, 1, "compute", 100, 0),
+        (0, 2, "compute", 100, 0),
+        (0, 3, "compute", 1000, 0),
+    ]
+    with pytest.warns(RuntimeWarning, match="cycle"):
+        stats = _solve(ops, [(0, 1, 2), (0, 2, 1)])
+    assert stats.critical_path_ns == 1000
+    assert stats.mean_slack_ns == pytest.approx(1600 / 3)
+    assert stats.zero_slack_ratio == pytest.approx(1 / 3)
+
+
+def test_a_self_loop_does_not_cut_the_path_behind_it() -> None:
+    ops = [(0, node_id, "compute", 10, 0) for node_id in (1, 2, 3)]
+    with pytest.warns(RuntimeWarning, match="cycle"):
+        stats = _solve(ops, [(0, 1, 1), (0, 1, 2), (0, 2, 3)])
+    assert (stats.dag_depth, stats.critical_path_ns) == (3, 30)
+
+
+@pytest.mark.parametrize("duration", [-5.0, float("nan"), float("inf")])
+def test_a_bad_compute_duration_warns_and_weighs_nothing(
+    duration: float,
+) -> None:
+    ops = [(0, 1, "compute", duration, 0), (0, 2, "compute", 3, 0)]
+    with pytest.warns(RuntimeWarning, match="duration_ns"):
+        stats = _solve(ops, [(0, 1, 2)])
+    assert (stats.dag_depth, stats.critical_path_ns) == (2, 3)
+    assert stats.mean_slack_ns == 0
+
+
+def test_the_duration_warning_points_at_the_caller() -> None:
+    nodes, edges = _frames([(0, 1, "compute", -1, 0)], [])
+    with pytest.warns(RuntimeWarning, match="duration_ns") as solved:
+        dag.solve_distributed_dag(nodes, edges)
+    with pytest.warns(RuntimeWarning, match="duration_ns") as prepared:
+        dag.prepare_dag(nodes, edges)
+    assert solved[0].filename == prepared[0].filename == __file__
+
+
+def test_a_comm_op_with_a_null_duration_gets_the_nominal_cost() -> None:
+    nodes, edges = _frames([(0, 1, "comm_coll", 0, 4096)], [])
+    nodes = nodes.with_columns(pl.lit(None, pl.Float64).alias("duration_ns"))
+    with pytest.warns(RuntimeWarning, match="duration_ns"):
+        stats = dag.solve_distributed_dag(nodes, edges)
+    assert stats.critical_path_ns == pytest.approx(
+        _NOMINAL_COLLECTIVE_NS + 4096 * 0.02
+    )
+
+
+@pytest.mark.parametrize("weight", [float("nan"), float("inf")])
+def test_solve_dag_rejects_weights_that_are_not_finite(weight: float) -> None:
+    with pytest.raises(ValueError, match="finite"):
+        _dag.solve_dag(
+            np.array([1.0, weight]),
+            np.zeros(2, dtype=np.uint8),
+            np.ones(2, dtype=np.uint8),
+            np.zeros(2, dtype=np.int64),
+            np.full(2, -1, dtype=np.int64),
+            np.array([0], dtype=np.uint32),
+            np.array([1], dtype=np.uint32),
+        )
+
+
+@pytest.mark.parametrize("sent_by", [-2, 2])
+def test_solve_dag_rejects_a_matched_send_outside_the_graph(
+    sent_by: int,
+) -> None:
+    with pytest.raises(ValueError, match="matched_send"):
+        _dag.solve_dag(
+            np.array([1.0, 1.0]),
+            np.ones(2, dtype=np.uint8),
+            np.zeros(2, dtype=np.uint8),
+            np.zeros(2, dtype=np.int64),
+            np.array([-1, sent_by], dtype=np.int64),
+            np.array([0], dtype=np.uint32),
+            np.array([1], dtype=np.uint32),
+        )
+
+
+def test_solve_dag_follows_negative_weights() -> None:
+    solved = _dag.solve_dag(
+        np.array([-5.0, 3.0]),
+        np.zeros(2, dtype=np.uint8),
+        np.ones(2, dtype=np.uint8),
+        np.zeros(2, dtype=np.int64),
+        np.full(2, -1, dtype=np.int64),
+        np.array([0], dtype=np.uint32),
+        np.array([1], dtype=np.uint32),
+    )
+    assert (solved["depth"], solved["makespan"]) == (2, -2.0)
+    assert solved["critical_compute"] == -2.0
+
+
+def test_key_keeps_integer_values_and_rejects_nulls() -> None:
+    assert dag._key(pl.Series([0, 1, 2], dtype=pl.UInt64)).tolist() == [
+        0,
+        1,
+        2,
+    ]
+    assert dag._key(pl.Series([1, -1], dtype=pl.Int64)).tolist() == [
+        1,
+        2**64 - 1,
+    ]
+    with pytest.raises(ValueError, match="null"):
+        dag._key(pl.Series("node_id", [0, 1, None], dtype=pl.Int64))
+
+
+def test_edge_rows_with_a_null_id_are_left_out() -> None:
+    nodes, _ = _frames([(0, 1, "compute", 1, 0), (0, 2, "compute", 1, 0)], [])
+    edges = pl.DataFrame(
+        {"rank": [0, 0, None], "src_id": [1, None, 1], "dst_id": [2, 2, 2]},
+        schema={"rank": pl.Int64, "src_id": pl.Int64, "dst_id": pl.Int64},
+    )
+    stats = dag.solve_distributed_dag(nodes, edges)
+    assert (stats.num_edges, stats.critical_path_ns) == (1, 2)
+
+
+@pytest.mark.parametrize("column", ["rank", "node_id"])
+def test_a_node_without_an_id_is_an_error(column: str) -> None:
+    nodes, edges = _frames(
+        [(0, 1, "compute", 1, 0), (0, 2, "compute", 1, 0)], [(0, 1, 2)]
+    )
+    nodes = nodes.with_columns(
+        pl.when(pl.col("node_id") == 2).then(pl.col(column)).otherwise(None)
+    )
+    with pytest.raises(ValueError, match=column):
+        dag.solve_distributed_dag(nodes, edges)
+
+
+@pytest.mark.parametrize("column", ["src_rank", "dst_rank", "message_tag"])
+def test_a_send_or_receive_with_a_null_channel_field_is_not_linked(
+    column: str,
+) -> None:
+    nodes, edges = _frames(
+        [
+            (0, 1, "comm_send", 5, 8, 0, 1, 3),
+            (1, 1, "comm_recv", 5, 8, 0, 1, 3),
+        ],
+        [],
+    )
+    assert dag.solve_distributed_dag(nodes, edges).num_edges == 1
+    nodes = nodes.with_columns(
+        pl.when(pl.col("rank") == 0).then(pl.col(column)).otherwise(None)
+    )
+    assert dag.solve_distributed_dag(nodes, edges).num_edges == 0
+
+
+def test_a_null_size_counts_as_zero_bytes() -> None:
+    nodes, edges = _frames([(0, 1, "comm_coll", 5, 0)], [])
+    nodes = nodes.with_columns(pl.lit(None, pl.UInt64).alias("size_bytes"))
+    assert dag.solve_distributed_dag(nodes, edges).cp_comm_bytes == 0
 
 
 def test_a_graph_without_a_cycle_does_not_warn() -> None:
@@ -263,7 +511,7 @@ RANDOM_CASES: dict[tuple[int, int, int, bool], tuple[float, ...]] = {
     (4, 400, 4, True): (
         400,
         1201,
-        18,
+        20,
         4657.0599999999995,
         150.0,
         4507.06,
@@ -285,7 +533,7 @@ RANDOM_CASES: dict[tuple[int, int, int, bool], tuple[float, ...]] = {
     (6, 3000, 8, True): (
         3000,
         8815,
-        25,
+        29,
         4800.86,
         390.0,
         4410.86,
@@ -296,7 +544,7 @@ RANDOM_CASES: dict[tuple[int, int, int, bool], tuple[float, ...]] = {
     (7, 3000, 8, False): (
         3000,
         8968,
-        25,
+        28,
         7457.5322150969,
         221.88194016908918,
         7235.650274927812,
@@ -334,7 +582,7 @@ def _edge_pairs(
     ops: Sequence[tuple[object, ...]], edges: Sequence[tuple[int, int, int]]
 ) -> set[tuple[int, int]]:
     nodes, edge_table = _frames(ops, edges)
-    sources, destinations = dag._global_edges(
+    sources, destinations, _ = dag._global_edges(
         nodes.with_row_index("vid"), edge_table
     )
     return set(zip(sources.tolist(), destinations.tolist(), strict=True))

@@ -6,6 +6,7 @@ view of a trace slices warm-up and step limits the same way.
 
 from __future__ import annotations
 
+import dataclasses
 import pathlib
 import warnings
 
@@ -68,6 +69,16 @@ def _slice_steps_and_kernels_impl(
     kept_steps = steps.sort("rank", "start_ns").with_columns(
         pl.col("start_ns").cum_count().over("rank").alias("_i")
     )
+    if (config.warmup_steps or config.max_steps) and kept_steps.select(
+        "rank", "step"
+    ).is_duplicated().any():
+        # Bound each occurrence before slicing drops its successor.
+        kept_steps = kept_steps.with_columns(
+            pl.col("start_ns")
+            .shift(-1)
+            .over("rank", "step")
+            .alias("_next_start_ns")
+        )
     steps_on_longest_rank = int(kept_steps["_i"].to_numpy().max())
     if config.warmup_steps > 0 and steps_on_longest_rank <= config.warmup_steps:
         warnings.warn(
@@ -99,7 +110,13 @@ def slice_steps_and_kernels(
     kernels: pl.DataFrame,
     config: models.AnalysisConfig,
 ) -> tuple[pl.DataFrame, pl.DataFrame]:
-    """Restricts steps and kernels to the requested ranks, devices and steps."""
+    """Restricts steps and kernels to the requested ranks, devices and steps.
+
+    When warm-up or a step limit is set and a rank repeats a step number,
+    the returned steps include ``_next_start_ns``. It records the next start
+    of the same step number on that rank before slicing, or null for the
+    last occurrence. Overlap uses it to bound asynchronous kernel launches.
+    """
     session = cache.active_session()
     if session is None:
         return _slice_steps_and_kernels_impl(steps, kernels, config)
@@ -114,6 +131,38 @@ def slice_steps_and_kernels(
     return session.get_or_compute_slice(
         key, lambda: _slice_steps_and_kernels_impl(steps, kernels, config)
     )
+
+
+def slice_network_ops(
+    steps: pl.DataFrame | None,
+    ops: pl.DataFrame,
+    config: models.AnalysisConfig,
+) -> pl.DataFrame:
+    """Restricts network calls to the requested ranks, devices and steps.
+
+    Like :func:`slice_steps_and_kernels`, except that the device filter
+    keeps host calls (device -1), such as MPI and UCX, of the kept ranks.
+
+    Args:
+        steps: The trial's step table, or None to skip step slicing.
+        ops: A ``network_ops`` table.
+        config: Rank, device and step options.
+
+    Returns:
+        The kept calls.
+    """
+    if steps is not None:
+        _, ops = slice_steps_and_kernels(
+            steps, ops, dataclasses.replace(config, devices=None)
+        )
+    if config.ranks is not None:
+        ops = ops.filter(pl.col("rank").is_in(list(config.ranks)))
+    if config.devices is not None:
+        ops = ops.filter(
+            pl.col("device").is_in(list(config.devices))
+            | (pl.col("device") == -1)
+        )
+    return ops
 
 
 def gpu_metrics_in_steps(

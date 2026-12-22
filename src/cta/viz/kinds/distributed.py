@@ -186,16 +186,17 @@ def critical_path(
     """Plots what the execution graph's critical path is made of.
 
     The solver reports totals only, so this shows how long the path is, how
-    much of it is compute and how much is communication nobody hides, and
-    how much slack the other ops have. It does not draw the path itself.
+    much of it is compute, communication nobody hides and other ops (memory,
+    storage and the rest), and how much slack the other ops have. It does
+    not draw the path itself.
 
     Args:
         ctx: Data access for the report being plotted.
         options: Resolved options of this kind (none).
 
     Returns:
-        Three panels: path length split in two, mean slack, and the share of
-        ops with no slack.
+        Three panels: path length split in three, mean slack, and the share
+        of ops with no slack.
 
     Raises:
         NotApplicableError: The report lacks the aspect.
@@ -235,6 +236,7 @@ def critical_path(
                 traces=[
                     bars("cp_compute_us", "compute", 0),
                     bars("cp_exposed_comm_us", "exposed communication", 1),
+                    bars("cp_other_us", "other", 4),
                 ],
                 title="Critical path length",
                 ylabel="us",

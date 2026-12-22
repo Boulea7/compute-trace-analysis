@@ -230,6 +230,31 @@ def write_run(
     return paths
 
 
+def write_memory_bound_et(path: pathlib.Path) -> pathlib.Path:
+    """Writes one rank: 100 us compute, a 600 us load, a 300 us all-reduce."""
+    return write_et(
+        path,
+        [
+            NodeSpec(id=0, name="mm", type=COMP_NODE, duration_micros=100),
+            NodeSpec(
+                id=1,
+                name="load",
+                type=MEM_LOAD_NODE,
+                duration_micros=600,
+                data_deps=(0,),
+            ),
+            NodeSpec(
+                id=2,
+                name="all_reduce",
+                type=COMM_COLL_NODE,
+                duration_micros=300,
+                data_deps=(1,),
+                attr=(make_attr("comm_size", int64_val=1000),),
+            ),
+        ],
+    )
+
+
 def write_host_trace(
     path: pathlib.Path,
     *,
@@ -270,4 +295,56 @@ def write_host_trace(
         json.dumps({"schema": "1.0.2-chakra.0.0.4", "nodes": nodes}),
         encoding="utf-8",
     )
+    return path
+
+
+def _observer_node(
+    node_id: int, name: str, parent: int, rf_id: int
+) -> dict[str, Any]:
+    return {
+        "id": node_id,
+        "name": name,
+        "ctrl_deps": parent,
+        "attrs": [
+            {"name": "rf_id", "type": "uint64", "value": rf_id},
+            {"name": "tid", "type": "uint64", "value": 1},
+        ],
+    }
+
+
+def write_observer_trace(
+    path: pathlib.Path, *, op_times: bool = True, scale: float = 1.0
+) -> pathlib.Path:
+    """Writes a host trace as PyTorch's ExecutionTraceObserver records it.
+
+    ``aten::linear`` (100 us) holds ``aten::t`` (30 us) and ``aten::addmm``
+    (20 us); ``aten::relu`` (50 us) follows; ``autograd_scope`` has no
+    Kineto time and holds ``aten::mm`` (40 us). With ``op_times`` the
+    durations, times ``scale``, are in ``cta_op_times`` as the chakra
+    profiler adds them.
+    """
+    nodes = [
+        _observer_node(1, "[pytorch|profiler|execution_trace|process]", 0, 0),
+        _observer_node(2, "[pytorch|profiler|execution_trace|thread]", 1, 0),
+        _observer_node(3, "aten::linear", 2, 10),
+        _observer_node(4, "aten::t", 3, 11),
+        _observer_node(5, "aten::addmm", 3, 12),
+        _observer_node(6, "aten::relu", 2, 13),
+        _observer_node(7, "autograd_scope", 2, 14),
+        _observer_node(8, "aten::mm", 7, 15),
+    ]
+    payload: dict[str, Any] = {"schema": "1.1.1-chakra.0.0.4", "nodes": nodes}
+    if op_times:
+        payload["cta_op_times"] = [
+            [rf_id, dur_us * scale]
+            for rf_id, dur_us in (
+                (10, 100),
+                (11, 30),
+                (12, 20),
+                (13, 50),
+                (15, 40),
+            )
+        ]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload), encoding="utf-8")
     return path

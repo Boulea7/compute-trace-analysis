@@ -21,6 +21,7 @@ from cta.adapters import common as adapters_common
 from cta.profiling import base
 from cta.profiling import recorder as recorder_mod
 from cta.profiling.profilers import chakra as chakra_prof
+from cta.profiling.profilers import cprofile as cprofile_prof
 from cta.profiling.profilers import jax as jax_prof
 from cta.profiling.profilers import jtop as jtop_prof
 from cta.profiling.profilers import kineto as kineto_prof
@@ -35,6 +36,10 @@ from tests._fixtures import kineto as kineto_fixture
 from tests._fixtures import ncu as ncu_fixture
 from tests._fixtures import nsys as nsys_fixture
 from tests._fixtures import trtexec as trtexec_fixture
+
+REAL_CPU_DIR = (
+    pathlib.Path(__file__).resolve().parents[2] / "data_real" / "i" / "cprofile"
+)
 
 _SAMPLE_PERF_SCRIPT = (
     "# captured on : Linux\n"
@@ -516,6 +521,79 @@ def test_perf_script_header_and_frame_lookalikes() -> None:
     assert trace["__schedule"]["samples"] == 1
 
 
+def test_chakra_times_the_host_trace_ops_with_kineto(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx = _ctx(tmp_path / "chakra")
+    calls: list[str] = []
+
+    class _FakeObserver:
+        def __init__(self) -> None:
+            self.path = pathlib.Path()
+
+        def register_callback(self, path: str) -> None:
+            self.path = pathlib.Path(path)
+
+        def start(self) -> None:
+            calls.append("et start")
+
+        def stop(self) -> None:
+            calls.append("et stop")
+
+        def unregister_callback(self) -> None:
+            chakra_fixture.write_observer_trace(self.path, op_times=False)
+
+    class _FakeKineto:
+        def __init__(self, **kwargs: Any) -> None:
+            calls.append(f"kineto {kwargs['activities']}")
+
+        def __enter__(self) -> None:
+            calls.append("kineto start")
+
+        def __exit__(self, *args: Any) -> None:
+            calls.append("kineto stop")
+
+        def export_chrome_trace(self, path: str) -> None:
+            events = [
+                {
+                    "cat": "cpu_op",
+                    "name": "op",
+                    "dur": dur_us,
+                    "args": {"Record function id": rf_id},
+                }
+                for rf_id, dur_us in ((10, 100), (11, 30), (12, 20), (13, 50))
+            ]
+            events.append({"cat": "cpu_op", "name": "untraced", "dur": 9})
+            pathlib.Path(path).write_text(json.dumps({"traceEvents": events}))
+
+    class _FakeActivity:
+        CPU = "cpu"
+
+    fake_torch_prof = types.ModuleType("torch.profiler")
+    fake_torch_prof.__dict__.update(
+        {
+            "ExecutionTraceObserver": _FakeObserver,
+            "profile": _FakeKineto,
+            "ProfilerActivity": _FakeActivity,
+        }
+    )
+    monkeypatch.setitem(sys.modules, "torch.profiler", fake_torch_prof)
+
+    profiler = chakra_prof.ChakraProfiler()
+    profiler.stop(profiler.start(ctx), ctx)
+    nodes = profiler.convert(ctx)["nodes"]
+    assert isinstance(nodes, pathlib.Path)
+    durations = pl.read_parquet(nodes)["duration_ns"].to_list()
+    assert calls == [
+        "et start",
+        "kineto ['cpu']",
+        "kineto start",
+        "kineto stop",
+        "et stop",
+    ]
+    assert durations == [50_000, 30_000, 20_000, 50_000, 0, 0]
+
+
 def test_kineto_jax_chakra_lifecycle_and_conversion(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -736,6 +814,27 @@ def test_per_rank_captures_merge_as_separate_ranks(
         (tmp_path / "out" / f"rank{rank}" / "cta_profile.json").read_text()
     )
     assert manifest["world_size"] == 2
+
+
+@pytest.mark.parametrize("workload", ["resnet", "gpt2"])
+def test_real_per_rank_cprofile_captures_match_their_pstats(
+    workload: str,
+) -> None:
+    run = REAL_CPU_DIR / workload / "ranks4"
+    if not (run / "rank3" / "raw" / "profile.pstats").exists():
+        pytest.skip(
+            "real captures not fetched (python scripts/fetch_real_traces.py i)"
+        )
+    key = ["name", "module"]
+    for rank in range(4):
+        bundle = run / f"rank{rank}"
+        table = pl.read_parquet(bundle / "tables" / "cpu_functions.parquet")
+        parsed = cprofile_prof.parse_pstats_file(
+            bundle / "raw" / "profile.pstats", rank=rank
+        )
+        assert table.sort(key).equals(parsed.sort(key))
+        manifest = json.loads((bundle / "cta_profile.json").read_text())
+        assert manifest["world_size"] == 4
 
 
 def test_kineto_schedule_options_are_refused_on_the_command_line(

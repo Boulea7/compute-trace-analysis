@@ -210,6 +210,29 @@ def test_kernel_is_attributed_to_the_step_that_launched_it(
     assert kernels.sort("start_ns")["step"].to_list() == [0, 1, 2]
 
 
+@pytest.mark.parametrize(
+    ("limit", "busy_us", "window_us"), [(1, 100, 1350), (None, 300, 5350)]
+)
+def test_overlap_keeps_async_kernels_on_the_launching_rank(
+    tmp_path: pathlib.Path,
+    limit: int | None,
+    busy_us: int,
+    window_us: int,
+) -> None:
+    _rank_trace(tmp_path / "t_rank0.json", t0_us=1000, rank=0, async_gap_us=700)
+    _rank_trace(tmp_path / "t_rank1.json", t0_us=7_000_000, rank=1)
+    report = cta.analyze(
+        tmp_path, label="r", cache_dir=tmp_path / "c", max_steps=limit
+    )
+    metrics = {
+        row["metric"]: row["r"]
+        for row in report.to_polars("overlap").iter_rows(named=True)
+    }
+    assert metrics["compute_only_ms"] == pytest.approx(busy_us / 1000)
+    assert metrics["gpu_idle_ms"] == pytest.approx((window_us - busy_us) / 1000)
+    assert metrics["gpu_busy_pct"] == pytest.approx(100 * busy_us / window_us)
+
+
 def test_analyze_reports_steps_per_rank_not_summed(
     tmp_path: pathlib.Path,
 ) -> None:

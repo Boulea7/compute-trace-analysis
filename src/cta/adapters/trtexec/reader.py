@@ -87,7 +87,7 @@ def _query_event_row(
     }
 
 
-@plugins.register_adapter("trtexec_timing", version="1.0")
+@plugins.register_adapter("trtexec_timing", version="1.1")
 class TrtTimingAdapter:
     """Reads ``trtexec --exportTimes`` JSON: one step per inference query.
 
@@ -100,7 +100,7 @@ class TrtTimingAdapter:
     """
 
     format_name = "trtexec_timing"
-    version = "1.0"
+    version = "1.1"
 
     def detect(self, path: pathlib.Path) -> bool:
         """Returns whether a file looks like a trtexec timing export.
@@ -123,9 +123,9 @@ class TrtTimingAdapter:
         """Converts the timing exports of an artifact to steps and kernels.
 
         Queries are numbered across all files in sorted path order. Queries
-        without a positive overall span are skipped. A missing H2D (D2H)
-        start defaults to the compute start (end), and a missing copy end to
-        that copy's start.
+        missing either compute timestamp or without a positive overall span
+        are skipped. A missing H2D (D2H) start defaults to the compute start
+        (end), and a missing copy end to that copy's start.
 
         Args:
             artifact: The artifact whose JSON files are read.
@@ -146,8 +146,8 @@ class TrtTimingAdapter:
             for record in records:
                 if (
                     not isinstance(record, dict)
-                    or "startComputeMs" not in record
-                    or "endComputeMs" not in record
+                    or record.get("startComputeMs") is None
+                    or record.get("endComputeMs") is None
                 ):
                     continue
                 compute_start_ns = _ms_to_ns(record["startComputeMs"])
@@ -234,7 +234,7 @@ class TrtTimingAdapter:
         )
 
 
-@plugins.register_adapter("trtexec_profile", version="1.1")
+@plugins.register_adapter("trtexec_profile", version="1.2")
 class TrtLayerProfileAdapter:
     """Reads ``trtexec --exportProfile`` JSON: per-layer timing statistics.
 
@@ -244,7 +244,7 @@ class TrtLayerProfileAdapter:
     """
 
     format_name = "trtexec_profile"
-    version = "1.1"
+    version = "1.2"
 
     def detect(self, path: pathlib.Path) -> bool:
         """Returns whether a file looks like a trtexec layer profile.
@@ -288,10 +288,14 @@ class TrtLayerProfileAdapter:
                 if not isinstance(record, dict) or "name" not in record:
                     continue
                 name = str(record["name"])
-                avg_ms = float(
-                    record.get("averageMs", record.get("timeMs", 0.0)) or 0.0
+                average = record.get("averageMs")
+                if average is None:
+                    average = record.get("timeMs")
+                avg_ms = float(average or 0.0)
+                median = record.get("medianMs")
+                median_ms = (
+                    avg_ms if median is None or median == "" else float(median)
                 )
-                median_ms = float(record.get("medianMs", avg_ms) or avg_ms)
                 time_share_pct = float(record.get("percentage", 0.0) or 0.0)
                 layer_rows.append(
                     {
@@ -330,7 +334,7 @@ def _extract_trt_precision(layer: dict[str, Any]) -> str:
     returned upper-cased, and a missing value as ``"UNKNOWN"``.
     """
     raw_precision = str(
-        layer.get("Precision", layer.get("ParameterType", ""))
+        layer.get("Precision") or layer.get("ParameterType") or ""
     ).upper()
     if not raw_precision:
         for port_key in ("Inputs", "Outputs"):
@@ -338,9 +342,9 @@ def _extract_trt_precision(layer: dict[str, Any]) -> str:
             if isinstance(ports, list) and ports and isinstance(ports[0], dict):
                 first_port = ports[0]
                 raw_precision = str(
-                    first_port.get(
-                        "Format/Datatype", first_port.get("Datatype", "")
-                    )
+                    first_port.get("Format/Datatype")
+                    or first_port.get("Datatype")
+                    or ""
                 ).upper()
                 if raw_precision:
                     break
@@ -357,7 +361,7 @@ def _extract_trt_precision(layer: dict[str, Any]) -> str:
     return raw_precision or "UNKNOWN"
 
 
-@plugins.register_adapter("trtexec_engine", version="1.0")
+@plugins.register_adapter("trtexec_engine", version="1.1")
 class TrtEngineInfoAdapter:
     """Reads ``trtexec --exportLayerInfo`` JSON: the engine's layer list.
 
@@ -367,7 +371,7 @@ class TrtEngineInfoAdapter:
     """
 
     format_name = "trtexec_engine"
-    version = "1.0"
+    version = "1.1"
 
     def detect(self, path: pathlib.Path) -> bool:
         """Returns whether a file looks like a trtexec engine layer-info export.
@@ -423,21 +427,19 @@ class TrtEngineInfoAdapter:
                         }
                     )
                 elif isinstance(layer, dict):
-                    name = str(layer.get("Name", ""))
+                    name = str(layer.get("Name") or "")
                     layer_type = str(
-                        layer.get(
-                            "LayerType", layer.get("ParameterType", "Unknown")
-                        )
+                        layer.get("LayerType")
+                        or layer.get("ParameterType")
+                        or "Unknown"
                     )
-                    tactic = str(
-                        layer.get("TacticName", layer.get("TacticValue", ""))
-                    )
+                    tactic = layer.get("TacticName") or layer.get("TacticValue")
                     layer_rows.append(
                         {
                             "name": name,
                             "layer_type": layer_type,
                             "precision": _extract_trt_precision(layer),
-                            "tactic": tactic,
+                            "tactic": "" if tactic is None else str(tactic),
                             "is_fused": _is_fused_layer_name(name),
                         }
                     )
