@@ -1,6 +1,6 @@
 {
   "dataset": "cabhinaba/compute-trace-analysis-traces",
-  "revision": "88e6b57e9dd68fd78757223573aa45be9baf6ace",
+  "revision": "c9d14ce0e24be3d1a40b19a165b72b1ab65e1037",
   "files": {
     "a/ncu_fp16.ncu-rep": {
       "bytes": 70213871,
@@ -313,6 +313,30 @@
     "j/p2p/rank1/tables/traffic.parquet": {
       "bytes": 1570,
       "sha256": "74f228c227cd53e1b824e9e20cc13b019b0bef15d649860e71765549821e2fd2"
+    },
+    "k/trtexec/resnet50_fp16/layer_info.json": {
+      "bytes": 140870,
+      "sha256": "b75a38118cb18153ab920bbbcc6022896776697f96f2a29e9b6db0297c0d6a88"
+    },
+    "k/trtexec/resnet50_fp16/profile.json": {
+      "bytes": 20720,
+      "sha256": "eff1eca2eac44cc6b9218ced227eaece59cbf67571129c75bc4a8d62adf632f6"
+    },
+    "k/trtexec/resnet50_fp16/times.json": {
+      "bytes": 1319747,
+      "sha256": "60a155eaabdc98c96b79c3c3edb6194675506fbe2c36fb34fd96480c4dcf4de3"
+    },
+    "k/trtexec/resnet50_fp32/layer_info.json": {
+      "bytes": 140356,
+      "sha256": "42c1886437dd67d0a2cc550b12dd85768ae9319f22b2e85918313947222b477a"
+    },
+    "k/trtexec/resnet50_fp32/profile.json": {
+      "bytes": 21028,
+      "sha256": "f35aba315eb61b783308d8234bdc5f4a252ab2a1ccc5a66c6e098d84999d1594"
+    },
+    "k/trtexec/resnet50_fp32/times.json": {
+      "bytes": 418843,
+      "sha256": "a397ed46646a3289ff6dadf50230dd6e7cd1ae4194f2dfa3b67ea1da2c6ad6b4"
     }
   }
 }
