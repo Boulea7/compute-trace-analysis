@@ -13,6 +13,7 @@ import json
 import pathlib
 import sys
 from typing import Any
+import warnings
 
 import polars as pl
 import pytest
@@ -434,6 +435,57 @@ def test_runtime_counts_calls_inside_an_enclosing_step(
     assert runtime.to_dicts() == [
         {"name": "cuLaunchKernel", "duration_ns": 4_000, "calls": 1}
     ]
+
+
+@pytest.mark.parametrize(
+    ("annotated", "steps", "call_steps", "counted_calls"),
+    [(True, [0, 1], [0, 1, -1], 2), (False, [], [-1, -1, -1], 3)],
+)
+def test_host_without_device_ops_keeps_its_steps_and_calls(
+    tmp_path: pathlib.Path,
+    annotated: bool,
+    steps: list[int],
+    call_steps: list[int],
+    counted_calls: int,
+) -> None:
+    events = _process_name_events(0)
+    if annotated:
+        events += [_step_annotation(i, i * 1000.0, 600.0) for i in range(2)]
+    events += [_launch_call(i, i * 1000.0 + 10) for i in range(2)]
+    events.append(_launch_call(2, 5000.0))
+    trace_path = _write_trace(tmp_path / "h.trace.json.gz", events)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        tables = _ingest(trace_path, tmp_path / "o")
+    assert tables["steps"].schema == table_schemas.STEPS
+    assert tables["steps"]["step"].to_list() == steps
+    assert tables["runtime_calls"]["step"].to_list() == call_steps
+    assert tables["runtime"].rows() == [
+        ("cuLaunchKernel", 4000 * counted_calls, counted_calls)
+    ]
+    assert tables["kernels"].is_empty()
+    assert tables["network_ops"].is_empty()
+
+
+def test_analyze_counts_the_steps_of_a_host_without_device_ops(
+    tmp_path: pathlib.Path,
+) -> None:
+    logdir = tmp_path / "logdir"
+    _write_trace(
+        logdir / "a.trace.json.gz",
+        _trace_events(has_step_annotations=True, steps=3),
+    )
+    host_only = _process_name_events(0)
+    host_only += [_step_annotation(i, i * 1000.0, 600.0) for i in range(5)]
+    host_only.append(_launch_call(1, 10.0))
+    _write_trace(logdir / "b.trace.json.gz", host_only)
+    report = cta.analyze(logdir, label="j", cache_dir=tmp_path / "c")
+    latency = {
+        row["metric"]: row["j"]
+        for row in report.to_polars("latency").iter_rows(named=True)
+    }
+    assert latency["total_steps"] == 4.0
+    assert latency["cuda_runtime_ms"] == pytest.approx(0.004)
 
 
 def test_work_outside_every_step_is_dropped(tmp_path: pathlib.Path) -> None:

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A JAX host trace without device ops lost its `StepTraceAnnotation` steps and its API call totals, and all its calls had step -1 in `runtime_calls`. Its steps and runtime totals are now written, and its calls are matched to its steps (#24).
+
 - A Kineto kernel launched after a nested `ProfilerStep` range had ended got step -1, although the outer range was still open. It now belongs to the innermost range that is still open (#24).
 
 - The JAX adapter deleted device ops that were launched in an outer step after an inner one had ended, or in a step that another host thread's step overlapped. They were missing from `kernels` and `network_ops`, so kernel and communication times came out too low. These ops are now kept and belong to the innermost step that is still open (#24).
