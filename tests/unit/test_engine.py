@@ -264,6 +264,27 @@ groups:
         cta.run_comparison(groups, config)
 
 
+@pytest.mark.parametrize(
+    ("option", "value", "message"),
+    [
+        ("max_steps", 0, "max_steps must be >= 1, got 0"),
+        ("max_steps", -1, "max_steps must be >= 1, got -1"),
+        ("warmup_steps", -1, "warmup_steps must be >= 0, got -1"),
+    ],
+)
+def test_step_limits_out_of_range_are_rejected(
+    tmp_path: pathlib.Path, option: str, value: int, message: str
+) -> None:
+    _write_mock_run(tmp_path / "a", [100.0])
+    manifest_path = tmp_path / "sweep.yaml"
+    manifest_path.write_text(
+        f"groups:\n  - {{id: a, path: a}}\nconfig:\n  {option}: {value}\n"
+    )
+    groups, config = cta.load_manifest(manifest_path)
+    with pytest.raises(ValueError, match=message):
+        cta.run_comparison(groups, config)
+
+
 def test_manifest_multitrial_and_exporters(tmp_path: pathlib.Path) -> None:
     for group_prefix, latencies_ms in [
         ("g0", [10.0, 10.2, 9.8]),

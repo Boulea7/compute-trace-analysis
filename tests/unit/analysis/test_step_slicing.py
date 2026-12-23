@@ -118,6 +118,7 @@ def _events(*rows: tuple[int | None, int, int]) -> pl.DataFrame:
         pytest.param(1, None, [120, 220, 310], id="warmup"),
         pytest.param(0, 1, [110], id="limit"),
         pytest.param(1, 1, [120], id="warmup_and_limit"),
+        pytest.param(0, 0, [], id="limit_of_zero"),
         pytest.param(0, None, [110, 120, 220, 310], id="all"),
     ],
 )

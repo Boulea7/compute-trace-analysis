@@ -144,6 +144,7 @@ def plot_command(
         int,
         typer.Option(
             "--warmup-steps",
+            min=0,
             help=(
                 "Skip initial warmup steps/iterations (ignored with "
                 "--manifest)."
@@ -154,6 +155,7 @@ def plot_command(
         int | None,
         typer.Option(
             "--max-steps",
+            min=1,
             help="Max steps/iterations to analyze (ignored with --manifest).",
         ),
     ] = None,

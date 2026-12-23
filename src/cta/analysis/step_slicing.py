@@ -77,9 +77,11 @@ def _slice_steps_and_kernels_impl(
     kept_steps = steps.sort("rank", "start_ns").with_columns(
         pl.col("start_ns").cum_count().over("rank").alias("_i")
     )
-    if (config.warmup_steps or config.max_steps) and kept_steps.select(
-        "rank", "step"
-    ).is_duplicated().any():
+    has_step_limits = config.warmup_steps > 0 or config.max_steps is not None
+    if (
+        has_step_limits
+        and kept_steps.select("rank", "step").is_duplicated().any()
+    ):
         # Bound each occurrence before slicing drops its successor.
         kept_steps = kept_steps.with_columns(
             pl.col("start_ns")
@@ -98,7 +100,7 @@ def _slice_steps_and_kernels_impl(
         )
     elif config.warmup_steps > 0:
         kept_steps = kept_steps.filter(pl.col("_i") > config.warmup_steps)
-    if config.max_steps is not None and config.max_steps > 0:
+    if config.max_steps is not None:
         kept_steps = (
             kept_steps.with_columns(
                 pl.col("start_ns").cum_count().over("rank").alias("_j")

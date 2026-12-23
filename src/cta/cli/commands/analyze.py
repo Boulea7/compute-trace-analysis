@@ -22,12 +22,16 @@ def analyze_command(
     warmup_steps: Annotated[
         int,
         typer.Option(
-            "--warmup-steps", help="Skip initial warmup steps/iterations."
+            "--warmup-steps",
+            min=0,
+            help="Skip initial warmup steps/iterations.",
         ),
     ] = 0,
     max_steps: Annotated[
         int | None,
-        typer.Option("--max-steps", help="Max steps/iterations to analyze."),
+        typer.Option(
+            "--max-steps", min=1, help="Max steps/iterations to analyze."
+        ),
     ] = None,
     collective_algorithm: Annotated[
         str,
