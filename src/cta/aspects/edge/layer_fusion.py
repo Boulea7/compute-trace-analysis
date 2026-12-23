@@ -43,6 +43,8 @@ class LayerFusionAspect(plugins.Aspect):
 
         Layer counts and fusion come from the engine layer info when present,
         else from the layer profile; precision needs the engine layer info.
+        Total layer time needs all averages within a trial. A layer whose
+        timing is unknown in a group is omitted from the timing comparison.
 
         Args:
             groups: Trial groups to compare, baseline first.
@@ -93,9 +95,10 @@ class LayerFusionAspect(plugins.Aspect):
                 )
 
                 if profile_layers.height:
-                    metric_values["total_layer_ms"].append(
-                        float(profile_layers["avg_ms"].to_numpy().sum())
-                    )
+                    if not profile_layers["avg_ms"].null_count():
+                        metric_values["total_layer_ms"].append(
+                            float(profile_layers["avg_ms"].to_numpy().sum())
+                        )
                     trial_layers.append(profile_layers.select("name", "avg_ms"))
                 base_layers = (
                     engine_layers if engine_layers.height else profile_layers
@@ -152,6 +155,20 @@ class LayerFusionAspect(plugins.Aspect):
             alpha=config.alpha,
         )
         details: dict[str, pl.DataFrame] = {}
+        unknown_layers = {
+            name
+            for totals in layer_totals
+            for name in totals.filter(pl.col("avg_ms").is_null())[
+                "name"
+            ].to_list()
+        }
+        if unknown_layers:
+            layer_totals = [
+                totals.filter(~pl.col("name").is_in(unknown_layers))
+                if totals.height
+                else totals
+                for totals in layer_totals
+            ]
         if any(totals.height for totals in layer_totals):
             details["by_layer"] = stats.compare_entity_tables(
                 labels, layer_totals, key_column="name", value_column="avg_ms"
