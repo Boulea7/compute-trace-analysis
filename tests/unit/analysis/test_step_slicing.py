@@ -3,16 +3,21 @@
 from __future__ import annotations
 
 import gc
+import pathlib
 import weakref
 
 import numpy as np
 import polars as pl
 import pytest
 
+import cta
 from cta import models
 from cta import table_schemas
 from cta.analysis import step_slicing
 from cta.ingest import cache
+
+REAL_DIR = pathlib.Path(__file__).resolve().parents[2] / "data_real"
+REAL_TWO_GPU_CAPTURE = REAL_DIR / "g" / "multigpu_gpumetrics.sqlite"
 
 
 def _steps(*spans: tuple[int, int, int]) -> pl.DataFrame:
@@ -181,3 +186,119 @@ def test_session_computes_a_slice_once_per_config() -> None:
         )
     assert again is first
     assert limited[1]["start_ns"].to_list() == [10]
+
+
+def _two_loops() -> pl.DataFrame:
+    return _steps(
+        (0, 0, 100), (1, 100, 200), (0, 1000, 1100), (1, 1100, 1200)
+    ).with_columns(
+        pl.lit(0, dtype=pl.Int32).alias("rank"),
+        pl.Series("idx", [0, 1, 2, 3], dtype=pl.Int32),
+    )
+
+
+def test_events_get_the_latest_started_row_of_their_step_number() -> None:
+    events = _events(
+        (1, 1150, 1160),
+        (0, 1000, 1010),
+        (0, 999, 1005),
+        (0, -5, 5),
+        (7, 50, 60),
+        (-1, 50, 60),
+        (None, 50, 60),
+    )
+    matched = step_slicing.with_step_column(events, _two_loops(), "idx")
+    assert matched["idx"].to_list() == [3, 2, 0, 0, None, None, None]
+    assert matched.drop("idx").equals(events)
+
+
+def test_a_known_launch_decides_the_row_of_a_late_event() -> None:
+    events = _events((0, 1050, 1060), (0, 1050, 1060)).with_columns(
+        pl.Series("launch_ns", [90, -1])
+    )
+    matched = step_slicing.with_step_column(events, _two_loops(), "idx")
+    assert matched["idx"].to_list() == [0, 2]
+
+
+@pytest.mark.parametrize(
+    ("warmup_steps", "max_steps", "expected"),
+    [
+        pytest.param(1, None, [110, 1010, 1110], id="warmup"),
+        pytest.param(0, 1, [10], id="limit"),
+        pytest.param(2, 1, [1010], id="second_loop"),
+    ],
+)
+def test_slicing_separates_loops_that_repeat_step_numbers(
+    warmup_steps: int, max_steps: int | None, expected: list[int]
+) -> None:
+    kernels = _events(
+        (0, 10, 20), (1, 110, 120), (0, 1010, 1020), (1, 1110, 1120)
+    )
+    _, kept = step_slicing.slice_steps_and_kernels(
+        _two_loops(),
+        kernels,
+        models.AnalysisConfig(warmup_steps=warmup_steps, max_steps=max_steps),
+    )
+    assert kept["start_ns"].to_list() == expected
+
+
+@pytest.mark.parametrize(
+    ("warmup_steps", "max_steps", "kept_steps", "kept_kernels"),
+    [
+        pytest.param(0, 1, [0, 90], [100, 700], id="limit"),
+        pytest.param(1, None, [800, 850], [820, 870], id="warmup"),
+        pytest.param(1, 1, [800, 850], [820, 870], id="warmup_and_limit"),
+    ],
+)
+def test_rows_of_one_number_that_overlap_are_one_step(
+    warmup_steps: int,
+    max_steps: int | None,
+    kept_steps: list[int],
+    kept_kernels: list[int],
+) -> None:
+    steps = _steps(
+        (0, 0, 800), (0, 90, 590), (1, 800, 900), (1, 850, 950)
+    ).with_columns(pl.lit(0, dtype=pl.Int32).alias("rank"))
+    kernels = _events(
+        (0, 100, 110), (0, 700, 710), (1, 820, 830), (1, 870, 880)
+    )
+    steps, kernels = step_slicing.slice_steps_and_kernels(
+        steps,
+        kernels,
+        models.AnalysisConfig(warmup_steps=warmup_steps, max_steps=max_steps),
+    )
+    assert steps["start_ns"].to_list() == kept_steps
+    assert kernels["start_ns"].to_list() == kept_kernels
+
+
+@pytest.mark.skipif(
+    not REAL_TWO_GPU_CAPTURE.is_file(),
+    reason="real captures not fetched (python scripts/fetch_real_traces.py g)",
+)
+def test_real_slices_keep_only_the_kernels_of_the_kept_loop(
+    tmp_path: pathlib.Path,
+) -> None:
+    report = cta.analyze(
+        REAL_TWO_GPU_CAPTURE, cache_dir=tmp_path, aspects=["kernels"]
+    )
+    ((table_paths,),) = report.sources.values()
+    steps, kernels, _ = step_slicing.pick_timeline_tables(table_paths)
+    launches = {}
+    for warmup_steps, max_steps in [(0, 1), (0, 2), (1, 1), (1, None)]:
+        config = models.AnalysisConfig(
+            warmup_steps=warmup_steps, max_steps=max_steps
+        )
+        _, kept = step_slicing.slice_steps_and_kernels(steps, kernels, config)
+        launches[warmup_steps, max_steps] = (
+            kept.filter(pl.col("step") >= 0)
+            .group_by("device")
+            .len()
+            .sort("device")
+            .rows()
+        )
+    assert launches == {
+        (0, 1): [(0, 16)],
+        (0, 2): [(0, 30)],
+        (1, 1): [(0, 14)],
+        (1, None): [(0, 266), (1, 282)],
+    }

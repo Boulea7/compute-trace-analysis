@@ -62,25 +62,12 @@ def _overlap_per_device(
     """
     bounds = steps.select("rank", "start_ns", "end_ns")
     if "step" in kernels.columns and "step" in steps.columns and steps.height:
-        launched = kernels.select("rank", "step", "start_ns", "end_ns").filter(
-            pl.col("end_ns") > pl.col("start_ns")
+        launched = (
+            kernels.filter(pl.col("end_ns") > pl.col("start_ns"))
+            .join(steps, on=["rank", "step"], how="semi")
+            .select(bounds.columns)
         )
-        if "_next_start_ns" in steps.columns:
-            # A rank's slice keeps consecutive occurrences of each step.
-            spans = steps.group_by("rank", "step").agg(
-                pl.col("start_ns").first().alias("_first_ns"),
-                pl.col("_next_start_ns").last(),
-            )
-            launched = launched.join(spans, on=["rank", "step"]).filter(
-                pl.col("start_ns") >= pl.col("_first_ns"),
-                pl.col("_next_start_ns").is_null()
-                | (pl.col("start_ns") < pl.col("_next_start_ns")),
-            )
-        else:
-            launched = launched.join(steps, on=["rank", "step"], how="semi")
-        bounds = pl.concat(
-            [bounds, launched.select(bounds.columns)], how="vertical_relaxed"
-        )
+        bounds = pl.concat([bounds, launched], how="vertical_relaxed")
     window_by_rank = {
         int(row["rank"]): (int(row["w0"]), int(row["w1"]))
         for row in bounds.group_by("rank")
