@@ -23,6 +23,7 @@ from cta.adapters.kineto import _parser
 from cta.analysis import alignment
 from cta.analysis import intervals
 from cta.analysis import network
+from cta.analysis import step_slicing
 
 _XPROF_HEAD_RE = re.compile(r'\{\s*"displayTimeUnit"\s*:\s*"ns"')
 
@@ -297,16 +298,7 @@ def _ingest_shard(
     issue_ns = intervals.launch_or_start(launch_ns, gpu_start_ns)
     if len(columns["step_id"]):
         steps = _marked_steps(columns, rank)
-        step_ids = steps["step"].to_numpy()
-        step_start_ns = steps["start_ns"].to_numpy()
-        step_end_ns = steps["end_ns"].to_numpy()
-        # Latest step starting at or before each issue time (-1 if none).
-        step_pos = np.searchsorted(step_start_ns, issue_ns, side="right") - 1
-        safe_pos = np.maximum(0, step_pos)
-        is_in_step = (step_pos >= 0) & (issue_ns <= step_end_ns[safe_pos])
-        kernel_steps = np.where(is_in_step, step_ids[safe_pos], -1).astype(
-            np.int32
-        )
+        kernel_steps = step_slicing.step_of(issue_ns, steps)
     else:
         # No ProfilerStep markers: the whole trace is step 0.
         kernel_steps = np.zeros(row_count, dtype=np.int32)

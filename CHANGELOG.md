@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A Kineto kernel launched after a nested `ProfilerStep` range had ended got step -1, although the outer range was still open. It now belongs to the innermost range that is still open (#24).
+
 - The JAX adapter deleted device ops that were launched in an outer step after an inner one had ended, or in a step that another host thread's step overlapped. They were missing from `kernels` and `network_ops`, so kernel and communication times came out too low. These ops are now kept and belong to the innermost step that is still open (#24).
 
 - When steps nest or overlap, a host call made after an inner step had ended got step -1 in `runtime_calls`, although the outer step was still open. MPI and UCX calls in `network_ops` had the same problem. Only the latest step to start was checked. Each call now gets the innermost step that is still open. The jax adapter's version is now 2.2, kineto's 2.11 and nsys's 2.10, so traces are ingested again once (#24).

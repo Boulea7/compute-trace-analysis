@@ -308,43 +308,43 @@ def table_digest(tables: dict[str, pl.DataFrame]) -> str:
     return digest.hexdigest()
 
 
-# Hashes of the tables the Python reader produced from each fixture.
+# Hashes of the tables the reader produces from each fixture.
 GOLDEN: dict[str, str] = {
     "adv_small_after": (
-        "c21c3c7f2af0a6bc4db2af0bf45bc30e19eb684f3ecfaaf26027c9846b3718cc"
+        "5e5af154478372ce086de5817c4abfcc21048df678b20937e24190568bc1c982"
     ),
     "adv_small_before": (
-        "c21c3c7f2af0a6bc4db2af0bf45bc30e19eb684f3ecfaaf26027c9846b3718cc"
+        "5e5af154478372ce086de5817c4abfcc21048df678b20937e24190568bc1c982"
     ),
     "adv_small_float_rank": (
-        "edf4d24f36740fc3f52f59eb320bdcf111604bbb48bd46d39bf4d0469b1bd6ef"
+        "0b1be0c182571030427fb5c84b8e007404b4050245ab096fbabb56b52be1717e"
     ),
     "adv_small_none": (
-        "edf4d24f36740fc3f52f59eb320bdcf111604bbb48bd46d39bf4d0469b1bd6ef"
+        "0b1be0c182571030427fb5c84b8e007404b4050245ab096fbabb56b52be1717e"
     ),
     "adv_small_list": (
-        "edf4d24f36740fc3f52f59eb320bdcf111604bbb48bd46d39bf4d0469b1bd6ef"
+        "0b1be0c182571030427fb5c84b8e007404b4050245ab096fbabb56b52be1717e"
     ),
     "adv_epoch_after": (
-        "7f9565e6c20bc2ebd1f70a325d831f90f17066afab9c43edc272ef7d91262500"
+        "5024dd6f7509c696bac93a3e4faf5724aebacc4b9a5f835bda7fd8e1ff229cf8"
     ),
     "adv_epoch_before": (
-        "7f9565e6c20bc2ebd1f70a325d831f90f17066afab9c43edc272ef7d91262500"
+        "5024dd6f7509c696bac93a3e4faf5724aebacc4b9a5f835bda7fd8e1ff229cf8"
     ),
     "adv_epoch_float_rank": (
-        "5e85ca900fa78ebe9973dc7983fdc49ab244181b9ac32c4b9f76b5e33fb8f601"
+        "1a97ead391144df41dd58270eb543bf1e84b285aa37e03bf6005326ed9f24b18"
     ),
     "adv_epoch_none": (
-        "5e85ca900fa78ebe9973dc7983fdc49ab244181b9ac32c4b9f76b5e33fb8f601"
+        "1a97ead391144df41dd58270eb543bf1e84b285aa37e03bf6005326ed9f24b18"
     ),
     "adv_epoch_list": (
-        "5e85ca900fa78ebe9973dc7983fdc49ab244181b9ac32c4b9f76b5e33fb8f601"
+        "1a97ead391144df41dd58270eb543bf1e84b285aa37e03bf6005326ed9f24b18"
     ),
     "adv_small_gz": (
-        "c21c3c7f2af0a6bc4db2af0bf45bc30e19eb684f3ecfaaf26027c9846b3718cc"
+        "5e5af154478372ce086de5817c4abfcc21048df678b20937e24190568bc1c982"
     ),
     "adv_small_utf8": (
-        "c21c3c7f2af0a6bc4db2af0bf45bc30e19eb684f3ecfaaf26027c9846b3718cc"
+        "5e5af154478372ce086de5817c4abfcc21048df678b20937e24190568bc1c982"
     ),
     "compat_3": (
         "1109cd0ea9c693824ded0396728a77659ba5b63b2eafc0715794954192bd8b0e"
