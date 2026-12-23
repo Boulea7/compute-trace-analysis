@@ -59,13 +59,19 @@ def _layer_profile(
     }
 
 
+_DATATYPES = {"FP32": "Float", "FP16": "Half", "INT8": "Int8"}
+
+
 def _layer_info(
     name: str, layer_type: str, precision: str, tactic: str
-) -> dict[str, str]:
+) -> dict[str, Any]:
+    port = {"Location": "Device", "Datatype": _DATATYPES[precision]}
     return {
         "Name": name,
         "LayerType": layer_type,
-        "Precision": precision,
+        "Inputs": [{"Name": f"{name}_input", **port}],
+        "Outputs": [{"Name": f"{name}_output", **port}],
+        "ParameterType": layer_type.removeprefix("Cask"),
         "TacticName": tactic,
     }
 
@@ -79,7 +85,7 @@ def write_layers(
 ) -> tuple[pathlib.Path, pathlib.Path]:
     """Writes companion ``--exportProfile`` and ``--exportLayerInfo`` files."""
     profile: list[dict[str, Any]] = [{"count": 100}]
-    layers: list[dict[str, str]] = []
+    layers: list[dict[str, Any]] = []
     if fused:
         profile.append(
             _layer_profile("Conv_0 + Bias_1 + Relu_2", 80.0, 0.8, 0.79, 66.7)

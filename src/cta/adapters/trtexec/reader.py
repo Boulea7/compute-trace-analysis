@@ -346,13 +346,12 @@ class TrtLayerProfileAdapter:
 def _extract_trt_precision(layer: dict[str, Any]) -> str:
     """Returns a layer's precision as INT8, FP8, FP16, BF16, FP32 or raw text.
 
-    The precision comes from ``Precision`` or ``ParameterType``, else from the
-    data type of the first input (then output) port. Unrecognised values are
-    returned upper-cased, and a missing value as ``"UNKNOWN"``.
+    The precision comes from ``Precision``, else from the data type of the
+    first input (then output) port. ``ParameterType`` is the layer's kind, not
+    its precision. Unrecognised values are returned upper-cased, and a missing
+    value as ``"UNKNOWN"``.
     """
-    raw_precision = str(
-        layer.get("Precision") or layer.get("ParameterType") or ""
-    ).upper()
+    raw_precision = str(layer.get("Precision") or "").upper()
     if not raw_precision:
         for port_key in ("Inputs", "Outputs"):
             ports = layer.get(port_key)
@@ -378,7 +377,7 @@ def _extract_trt_precision(layer: dict[str, Any]) -> str:
     return raw_precision or "UNKNOWN"
 
 
-@plugins.register_adapter("trtexec_engine", version="1.1")
+@plugins.register_adapter("trtexec_engine", version="1.2")
 class TrtEngineInfoAdapter:
     """Reads ``trtexec --exportLayerInfo`` JSON: the engine's layer list.
 
@@ -388,7 +387,7 @@ class TrtEngineInfoAdapter:
     """
 
     format_name = "trtexec_engine"
-    version = "1.1"
+    version = "1.2"
 
     def detect(self, path: pathlib.Path) -> bool:
         """Returns whether a file looks like a trtexec engine layer-info export.

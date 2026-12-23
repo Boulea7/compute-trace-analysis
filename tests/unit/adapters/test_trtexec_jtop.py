@@ -357,10 +357,10 @@ def test_real_profile_total_over_count_matches_average(
 
 
 @pytest.mark.parametrize(
-    ("run", "total_ms", "layers", "queries"),
+    ("run", "total_ms", "layers", "queries", "low_precision_pct"),
     [
-        ("resnet50_fp32", 2.24731723, 154, 1563),
-        ("resnet50_fp16", 0.97040653, 152, 4887),
+        ("resnet50_fp32", 2.24731723, 154, 1563, 0.0),
+        ("resnet50_fp16", 0.97040653, 152, 4887, 100.0),
     ],
 )
 def test_real_trtexec_run_reports_layers_and_queries(
@@ -369,6 +369,7 @@ def test_real_trtexec_run_reports_layers_and_queries(
     total_ms: float,
     layers: int,
     queries: int,
+    low_precision_pct: float,
 ) -> None:
     report = cta.analyze(
         _real_run(run), cache_dir=tmp_path / "cache", label="run"
@@ -376,6 +377,7 @@ def test_real_trtexec_run_reports_layers_and_queries(
     fusion = _summary_by_metric(report, "layer_fusion")
     assert fusion["total_layer_ms"]["run"] == pytest.approx(total_ms)
     assert fusion["layer_count"]["run"] == layers
+    assert fusion["low_precision_layer_pct"]["run"] == low_precision_pct
     assert (
         _summary_by_metric(report, "latency")["total_steps"]["run"] == queries
     )
@@ -430,6 +432,29 @@ def test_trtexec_engine_null_metadata(tmp_path: pathlib.Path) -> None:
 def test_trtexec_null_precision_falls_back(
     layer: dict[str, Any], expected: str
 ) -> None:
+    assert trt_reader._extract_trt_precision(layer) == expected
+
+
+@pytest.mark.parametrize(
+    ("ports", "expected"),
+    [
+        (
+            {"Inputs": [{"Format/Datatype": "Row major linear FP16 format"}]},
+            "FP16",
+        ),
+        ({"Inputs": [{"Datatype": "Half"}]}, "FP16"),
+        ({"Inputs": [], "Outputs": [{"Datatype": "Float"}]}, "FP32"),
+        ({}, "UNKNOWN"),
+    ],
+)
+def test_trtexec_layer_kind_is_not_a_precision(
+    ports: dict[str, Any], expected: str
+) -> None:
+    layer = {
+        "LayerType": "CaskConvolution",
+        "ParameterType": "Convolution",
+        **ports,
+    }
     assert trt_reader._extract_trt_precision(layer) == expected
 
 
