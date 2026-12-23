@@ -172,6 +172,22 @@ def _marked_steps(columns: dict[str, Any], rank: int) -> pl.DataFrame:
     )
 
 
+def _runtime_calls(
+    columns: dict[str, Any], rank: int, steps: pl.DataFrame
+) -> pl.DataFrame:
+    """Builds the runtime-call table of one rank."""
+    return runtime_calls.runtime_calls_frame(
+        columns["names"],
+        columns["rcall_name"],
+        columns["rcall_start"],
+        columns["rcall_end"],
+        columns["rcall_thread"],
+        columns["rcall_correlation"],
+        rank,
+        steps,
+    )
+
+
 def _ingest_shard(
     columns: dict[str, Any], rank: int, runtime_totals: dict[str, list[int]]
 ) -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame, pl.DataFrame]:
@@ -202,12 +218,13 @@ def _ingest_shard(
         totals[1] += calls
 
     if not len(columns["gpu_name"]):
-        # A CPU-only trace still has its ProfilerStep markers.
+        # A trace without GPU work still has its steps and runtime calls.
+        steps = _marked_steps(columns, rank)
         return (
             pl.DataFrame(schema=table_schemas.KERNELS),
-            _marked_steps(columns, rank),
+            steps,
             pl.DataFrame(schema=table_schemas.NETWORK_OPS),
-            pl.DataFrame(schema=table_schemas.RUNTIME_CALLS),
+            _runtime_calls(columns, rank, steps),
         )
 
     # Sort by GPU start time; the launch arrays are permuted alongside so
@@ -309,17 +326,12 @@ def _ingest_shard(
         kernels.with_columns(pl.Series("step", kernel_steps, dtype=pl.Int32)),
         table_schemas.KERNELS,
     )
-    calls = runtime_calls.runtime_calls_frame(
-        names,
-        columns["rcall_name"],
-        columns["rcall_start"],
-        columns["rcall_end"],
-        columns["rcall_thread"],
-        columns["rcall_correlation"],
-        rank,
+    return (
+        kernels,
         steps,
+        _network_ops(columns, kernels, order),
+        _runtime_calls(columns, rank, steps),
     )
-    return kernels, steps, _network_ops(columns, kernels, order), calls
 
 
 def _network_ops(

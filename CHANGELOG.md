@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A Kineto trace without GPU work counted its CUDA API calls in `runtime` but left `runtime_calls` empty. The calls are now listed there with their steps (#24).
+
 - A JAX host trace without device ops lost its `StepTraceAnnotation` steps and its API call totals, and all its calls had step -1 in `runtime_calls`. Its steps and runtime totals are now written, and its calls are matched to its steps (#24).
 
 - A Kineto kernel launched after a nested `ProfilerStep` range had ended got step -1, although the outer range was still open. It now belongs to the innermost range that is still open (#24).
