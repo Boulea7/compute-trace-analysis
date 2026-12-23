@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- TensorRT layer precisions were read from `ParameterType`, which is the layer's kind, so most layers were listed as `CONVOLUTION`, `CONSTANT` or `REFORMAT` and `low_precision_layer_pct` came out too low: 17.8% for a ResNet-50 that runs fully in FP16. The precision now comes from the data type of the layer's first input or, if it has none, its first output. The trtexec engine adapter's version is now 1.2, so layer info is ingested again once (#103).
 - TensorRT layer profiles reported the total `timeMs` across all runs as the average when `averageMs` was missing. The fallback now divides the total by the file's run count, or leaves the average unset if the count is missing or invalid. Profiles with more than 100 initial unknown averages ingest correctly. The layer-fusion report excludes trials with any unknown average from total layer time and per-layer timing, and shows per-layer details only when each group has complete trial timings. The trtexec profile adapter's version is now 1.3 to refresh cached tables (#102).
 - An Nsight Systems trace without step markers is treated as one step, step 0, but its kernels and NCCL calls were left outside every step, so step-based plots had no position for them. They are now in step 0, as in Kineto and JAX traces (#26).
 
