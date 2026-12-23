@@ -136,6 +136,182 @@ def test_trtexec_profile_preserves_zero_timings(tmp_path: pathlib.Path) -> None:
     ]
 
 
+def test_trtexec_profile_uses_count_per_file(tmp_path: pathlib.Path) -> None:
+    first = tmp_path / "a.json"
+    first.write_text(
+        json.dumps(
+            [
+                {"count": 100},
+                {"name": "a", "timeMs": 300.0, "percentage": 50},
+                {"name": "b", "timeMs": 400.0, "averageMs": None},
+                {"name": "c", "timeMs": 100, "averageMs": 0.0},
+                {"name": "d", "timeMs": 200, "medianMs": 0.0},
+                {"name": "e", "timeMs": 0.0},
+            ]
+        )
+    )
+    second = tmp_path / "b.json"
+    second.write_text(json.dumps([{"count": 2}, {"name": "f", "timeMs": 8}]))
+    third = tmp_path / "c.json"
+    third.write_text(json.dumps([{"name": "g", "timeMs": 8}]))
+    adapter = trt_reader.TrtLayerProfileAdapter()
+    artifact = models.TraceArtifact(adapter.format_name, (first, second, third))
+    tables = adapter.ingest(artifact, tmp_path / "tables")
+    profile = pl.read_parquet(tables["trt_profile"])
+    assert profile.select("avg_ms", "median_ms").rows() == [
+        (3.0, 3.0),
+        (4.0, 4.0),
+        (0.0, 0.0),
+        (2.0, 0.0),
+        (0.0, 0.0),
+        (4.0, 4.0),
+        (None, None),
+    ]
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        [],
+        [{"count": 0}],
+        [{"count": -1}],
+        [{"count": None}],
+        [{"count": True}],
+        [{"count": "10"}],
+        [{"count": 2.5}],
+    ],
+)
+def test_trtexec_profile_without_valid_count(
+    tmp_path: pathlib.Path, header: list[dict[str, Any]]
+) -> None:
+    path = tmp_path / "profile.json"
+    path.write_text(
+        json.dumps(
+            [
+                *header,
+                {"name": "a", "timeMs": 300.0, "percentage": 50},
+                {"name": "b", "timeMs": 100.0, "medianMs": 0.5},
+                {"name": "c", "averageMs": 0.0},
+                {"name": "d"},
+            ]
+        )
+    )
+    adapter = trt_reader.TrtLayerProfileAdapter()
+    artifact = models.TraceArtifact(adapter.format_name, (path,))
+    tables = adapter.ingest(artifact, tmp_path / "tables")
+    profile = pl.read_parquet(tables["trt_profile"])
+    assert profile.select("avg_ms", "median_ms").rows() == [
+        (None, None),
+        (None, 0.5),
+        (0.0, 0.0),
+        (None, None),
+    ]
+
+
+def test_trtexec_profile_infers_types_after_100_null_rows(
+    tmp_path: pathlib.Path,
+) -> None:
+    path = tmp_path / "profile.json"
+    path.write_text(
+        json.dumps(
+            [
+                *({"name": f"layer_{i}", "timeMs": 300.0} for i in range(120)),
+                {"name": "known", "averageMs": 1.2},
+            ]
+        )
+    )
+    adapter = trt_reader.TrtLayerProfileAdapter()
+    artifact = models.TraceArtifact(adapter.format_name, (path,))
+    tables = adapter.ingest(artifact, tmp_path / "tables")
+    profile = pl.read_parquet(tables["trt_profile"])
+    assert profile.height == 121
+    assert profile["avg_ms"].null_count() == 120
+    assert profile["median_ms"].null_count() == 120
+    assert profile["avg_ms"][-1] == pytest.approx(1.2)
+    assert profile["median_ms"][-1] == pytest.approx(1.2)
+
+
+def test_trtexec_report_omits_unknown_layer_timings(
+    tmp_path: pathlib.Path,
+) -> None:
+    path = tmp_path / "profile.json"
+    path.write_text(
+        json.dumps(
+            [
+                {"name": "Conv", "timeMs": 300.0, "percentage": 99},
+                {"name": "Relu", "averageMs": 1.0, "percentage": 1},
+            ]
+        )
+    )
+    report = cta.analyze(path, cache_dir=tmp_path / "cache")
+    fusion = _summary_by_metric(report, "layer_fusion")
+    assert "total_layer_ms" not in fusion
+    assert fusion["layer_count"][report.groups[0].label] == 2.0
+    assert "by_layer" not in report.aspects["layer_fusion"].details
+
+    other = tmp_path / "other.json"
+    other.write_text(
+        json.dumps(
+            [{"name": "Conv + Relu", "averageMs": 1.2, "percentage": 100}]
+        )
+    )
+    comparison = cta.compare(path, other, cache_dir=tmp_path / "cache")
+    fusion = _summary_by_metric(comparison, "layer_fusion")
+    assert fusion["total_layer_ms"]["delta"] is None
+    assert "by_layer" not in comparison.aspects["layer_fusion"].details
+
+
+def test_trtexec_report_uses_only_complete_trials(
+    tmp_path: pathlib.Path,
+) -> None:
+    incomplete = tmp_path / "incomplete.json"
+    incomplete.write_text(
+        json.dumps(
+            [
+                {"name": "Conv", "timeMs": 300.0, "percentage": 85},
+                {"name": "Relu", "averageMs": 50.0, "percentage": 15},
+            ]
+        )
+    )
+    complete = tmp_path / "complete.json"
+    complete.write_text(
+        json.dumps(
+            [
+                {"name": "Conv", "averageMs": 3.0, "percentage": 75},
+                {"name": "Relu", "averageMs": 1.0, "percentage": 25},
+            ]
+        )
+    )
+    fused = tmp_path / "fused.json"
+    fused.write_text(
+        json.dumps(
+            [{"name": "Conv + Relu", "averageMs": 1.2, "percentage": 100}]
+        )
+    )
+    report = cta.analyze(
+        [incomplete, complete], cache_dir=tmp_path / "cache", label="run"
+    )
+    fusion = _summary_by_metric(report, "layer_fusion")
+    assert fusion["total_layer_ms"]["run"] == pytest.approx(4.0)
+    layers = report.aspects["layer_fusion"].details["by_layer"]
+    assert layers.select("name", "run", "share_pct").rows() == [
+        ("Conv", 3.0, 75.0),
+        ("Relu", 1.0, 25.0),
+    ]
+    comparison = cta.compare(
+        [incomplete, complete],
+        fused,
+        cache_dir=tmp_path / "cache",
+        labels=["baseline", "candidate"],
+    )
+    fusion = _summary_by_metric(comparison, "layer_fusion")
+    assert fusion["total_layer_ms"]["baseline"] == pytest.approx(4.0)
+    assert fusion["total_layer_ms"]["candidate"] == pytest.approx(1.2)
+    layers = comparison.aspects["layer_fusion"].details["by_layer"]
+    assert set(layers["name"]) == {"Conv", "Relu", "Conv + Relu"}
+    assert layers.filter(pl.col("name") == "Relu")["baseline"][0] == 1.0
+
+
 def test_trtexec_engine_null_metadata(tmp_path: pathlib.Path) -> None:
     path = tmp_path / "engine.json"
     path.write_text(

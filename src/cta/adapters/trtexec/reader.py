@@ -234,7 +234,7 @@ class TrtTimingAdapter:
         )
 
 
-@plugins.register_adapter("trtexec_profile", version="1.2")
+@plugins.register_adapter("trtexec_profile", version="1.3")
 class TrtLayerProfileAdapter:
     """Reads ``trtexec --exportProfile`` JSON: per-layer timing statistics.
 
@@ -244,7 +244,7 @@ class TrtLayerProfileAdapter:
     """
 
     format_name = "trtexec_profile"
-    version = "1.2"
+    version = "1.3"
 
     def detect(self, path: pathlib.Path) -> bool:
         """Returns whether a file looks like a trtexec layer profile.
@@ -269,8 +269,9 @@ class TrtLayerProfileAdapter:
         """Converts the layer profiles of an artifact to one layer table.
 
         Entries without a ``name`` (such as the leading ``count`` record)
-        are skipped. The average falls back to ``timeMs`` and the median to
-        the average.
+        are skipped. The average falls back to total ``timeMs`` divided by
+        the file's positive run count, or null if either is unavailable.
+        The median falls back to the average.
 
         Args:
             artifact: The artifact whose JSON files are read.
@@ -284,14 +285,28 @@ class TrtLayerProfileAdapter:
             records = orjson.loads(path.read_bytes())
             if not isinstance(records, list):
                 continue
+            count = (
+                records[0].get("count")
+                if records and isinstance(records[0], dict)
+                else None
+            )
+            if (
+                not isinstance(count, int)
+                or isinstance(count, bool)
+                or count <= 0
+            ):
+                count = None
             for record in records:
                 if not isinstance(record, dict) or "name" not in record:
                     continue
                 name = str(record["name"])
                 average = record.get("averageMs")
-                if average is None:
-                    average = record.get("timeMs")
-                avg_ms = float(average or 0.0)
+                total = record.get("timeMs")
+                avg_ms: float | None = None
+                if average is not None and average != "":
+                    avg_ms = float(average)
+                elif count is not None and total is not None and total != "":
+                    avg_ms = float(total) / count
                 median = record.get("medianMs")
                 median_ms = (
                     avg_ms if median is None or median == "" else float(median)
@@ -309,7 +324,9 @@ class TrtLayerProfileAdapter:
 
         if layer_rows:
             layers = (
-                alignment.enrich_ops_df(pl.DataFrame(layer_rows), "name")
+                alignment.enrich_ops_df(
+                    pl.DataFrame(layer_rows, infer_schema_length=None), "name"
+                )
                 .select(
                     "name",
                     "op_family",

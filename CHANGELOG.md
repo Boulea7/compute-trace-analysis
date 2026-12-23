@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- TensorRT layer profiles reported the total `timeMs` across all runs as the average when `averageMs` was missing. The fallback now divides the total by the file's run count, or leaves the average unset if the count is missing or invalid. Profiles with more than 100 initial unknown averages ingest correctly. The layer-fusion report excludes trials with any unknown average from total layer time and per-layer timing, and shows per-layer details only when each group has complete trial timings. The trtexec profile adapter's version is now 1.3 to refresh cached tables (#102).
 - An Nsight Systems trace without step markers is treated as one step, step 0, but its kernels and NCCL calls were left outside every step, so step-based plots had no position for them. They are now in step 0, as in Kineto and JAX traces (#26).
 
 - NVTX ranges such as `writer_0` or `limiter_1` were read as Nsight Systems steps, because `iter` matched the end of a word. `iter`, `iteration` and `inference` must now start a word, as in `train_iter_3` or `TrainIter 3`. Names ending in `step`, such as `timestep_4`, are still steps. A step number above 2147483647 used to wrap around or crash, and its range is now an ordinary scope. The nsys adapter's version is now 2.9, so traces are ingested again once (#45).
