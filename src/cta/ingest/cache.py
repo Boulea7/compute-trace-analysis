@@ -41,7 +41,9 @@ class TableSession:
     def __init__(self) -> None:
         """Initialises an empty per-run table and slice cache."""
         self._tables: dict[pathlib.Path, pl.DataFrame] = {}
-        self._slices: dict[tuple[Any, ...], Any] = {}
+        self._slices: dict[
+            tuple[Any, ...], tuple[tuple[pl.DataFrame, ...], Any]
+        ] = {}
         self._lock = threading.Lock()
 
     def put(self, path: pathlib.Path, df: pl.DataFrame) -> None:
@@ -71,16 +73,30 @@ class TableSession:
                 self._tables[new_key] = df
 
     def get_or_compute_slice(
-        self, key: tuple[Any, ...], fn: Callable[[], Any]
+        self,
+        frames: tuple[pl.DataFrame, ...],
+        options: tuple[Any, ...],
+        fn: Callable[[], Any],
     ) -> Any:
-        """Returns a memoized step/kernel slice result for this run."""
+        """Returns a memoized step/kernel slice result for this run.
+
+        Args:
+            frames: The frames being sliced, matched by identity.
+            options: The other inputs of the slice.
+            fn: Computes the slice on a miss.
+
+        Returns:
+            The slice of these frames with these options.
+        """
+        key = (*map(id, frames), *options)
         with self._lock:
-            hit = self._slices.get(key)
-        if hit is not None:
-            return hit
-        value = fn()
-        with self._lock:
-            return self._slices.setdefault(key, value)
+            entry = self._slices.get(key)
+        if entry is None:
+            value = fn()
+            with self._lock:
+                # Holding the frames keeps their ids from being reused.
+                entry = self._slices.setdefault(key, (frames, value))
+        return entry[1]
 
 
 _ACTIVE_SESSION: contextvars.ContextVar[TableSession | None] = (

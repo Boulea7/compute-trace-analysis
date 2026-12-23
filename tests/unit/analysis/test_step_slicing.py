@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import gc
+import weakref
+
 import numpy as np
 import polars as pl
 import pytest
@@ -9,6 +12,7 @@ import pytest
 from cta import models
 from cta import table_schemas
 from cta.analysis import step_slicing
+from cta.ingest import cache
 
 
 def _steps(*spans: tuple[int, int, int]) -> pl.DataFrame:
@@ -152,3 +156,27 @@ def test_late_network_calls_of_dropped_steps_stay_dropped() -> None:
         _three_steps(), ops, models.AnalysisConfig(warmup_steps=1)
     )
     assert kept["start_ns"].to_list() == [120, 130]
+
+
+def test_session_keeps_sliced_frames_alive_so_ids_stay_unique() -> None:
+    steps, kernels = _three_steps(), _events((1, 120, 160))
+    kernels_ref = weakref.ref(kernels)
+    config = models.AnalysisConfig(warmup_steps=1)
+    with cache.table_session():
+        step_slicing.slice_steps_and_kernels(steps, kernels, config)
+        del kernels
+        gc.collect()
+        assert kernels_ref() is not None
+
+
+def test_session_computes_a_slice_once_per_config() -> None:
+    steps, kernels = _three_steps(), _events((0, 10, 20), (1, 120, 160))
+    warmup = models.AnalysisConfig(warmup_steps=1)
+    with cache.table_session():
+        first = step_slicing.slice_steps_and_kernels(steps, kernels, warmup)
+        again = step_slicing.slice_steps_and_kernels(steps, kernels, warmup)
+        limited = step_slicing.slice_steps_and_kernels(
+            steps, kernels, models.AnalysisConfig(max_steps=1)
+        )
+    assert again is first
+    assert limited[1]["start_ns"].to_list() == [10]

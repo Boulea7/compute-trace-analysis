@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Step slices were cached under the memory addresses of their tables, and an address can be reused once a table is freed. An aspect that slices a temporary table could then get the slice of another trial. The cache now keeps the tables it has sliced until the run ends (#25).
+
 - `--warmup-steps` and `--max-steps` kept kernels of dropped steps when the GPU ran them during a kept step, so late warm-up kernels were counted. Network calls and runtime calls had the same problem. Only work that belongs to no step is now kept by its time. `overlap` leaves the time a GPU spent only on dropped work out of its window, and counts a GPU that ran nothing in the kept steps as idle (#25).
 
 - A Kineto trace without GPU work counted its CUDA API calls in `runtime` but left `runtime_calls` empty. The calls are now listed there with their steps (#24).

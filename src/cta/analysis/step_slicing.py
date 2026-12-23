@@ -128,16 +128,15 @@ def slice_steps_and_kernels(
     session = cache.active_session()
     if session is None:
         return _slice_steps_and_kernels_impl(steps, kernels, config)
-    key = (
-        id(steps),
-        id(kernels),
-        config.ranks,
-        config.devices,
-        config.warmup_steps,
-        config.max_steps,
-    )
     return session.get_or_compute_slice(
-        key, lambda: _slice_steps_and_kernels_impl(steps, kernels, config)
+        (steps, kernels),
+        (
+            config.ranks,
+            config.devices,
+            config.warmup_steps,
+            config.max_steps,
+        ),
+        lambda: _slice_steps_and_kernels_impl(steps, kernels, config),
     )
 
 
