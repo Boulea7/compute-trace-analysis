@@ -124,6 +124,29 @@ def test_time_spent_on_dropped_kernels_is_not_idle() -> None:
 
 
 @pytest.mark.skipif(
+    not (REAL_DIR / "l" / "async_ddp" / "trace_rank1.json.gz").is_file(),
+    reason="real captures not fetched (python scripts/fetch_real_traces.py l)",
+)
+def test_real_warmup_backlog_is_neither_counted_nor_idle(
+    tmp_path: pathlib.Path,
+) -> None:
+    report = cta.analyze(
+        REAL_DIR / "l" / "async_ddp",
+        label="r",
+        cache_dir=tmp_path,
+        aspects=["overlap"],
+        warmup_steps=2,
+    )
+    metrics = {
+        row["metric"]: row["r"]
+        for row in report.to_polars("overlap").iter_rows(named=True)
+    }
+    assert metrics["compute_only_ms"] == pytest.approx(1098.359348)
+    assert metrics["gpu_idle_ms"] == pytest.approx(7.109993)
+    assert metrics["gpu_busy_pct"] == pytest.approx(99.453393)
+
+
+@pytest.mark.skipif(
     not (REAL_DIR / "g" / "multigpu_gpumetrics.sqlite").is_file(),
     reason="real captures not fetched (python scripts/fetch_real_traces.py g)",
 )

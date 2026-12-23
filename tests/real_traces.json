@@ -1,6 +1,6 @@
 {
   "dataset": "cabhinaba/compute-trace-analysis-traces",
-  "revision": "c9d14ce0e24be3d1a40b19a165b72b1ab65e1037",
+  "revision": "b3eb53341c0b85a09c34b20ceabed830ffd0f3dc",
   "files": {
     "a/ncu_fp16.ncu-rep": {
       "bytes": 70213871,
@@ -337,6 +337,14 @@
     "k/trtexec/resnet50_fp32/times.json": {
       "bytes": 418843,
       "sha256": "a397ed46646a3289ff6dadf50230dd6e7cd1ae4194f2dfa3b67ea1da2c6ad6b4"
+    },
+    "l/async_ddp/trace_rank0.json.gz": {
+      "bytes": 1063600,
+      "sha256": "a84639a03b9887c8f2271ae838076647d81ba234da4d53831eccddd62e8dd570"
+    },
+    "l/async_ddp/trace_rank1.json.gz": {
+      "bytes": 1063366,
+      "sha256": "469efcf2febb176cf4d8566da73bbbfb91ba1b905163fcede14c585055845883"
     }
   }
 }

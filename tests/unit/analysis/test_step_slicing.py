@@ -18,6 +18,7 @@ from cta.ingest import cache
 
 REAL_DIR = pathlib.Path(__file__).resolve().parents[2] / "data_real"
 REAL_TWO_GPU_CAPTURE = REAL_DIR / "g" / "multigpu_gpumetrics.sqlite"
+REAL_ASYNC_DDP_DIR = REAL_DIR / "l" / "async_ddp"
 
 
 def _steps(*spans: tuple[int, int, int]) -> pl.DataFrame:
@@ -139,6 +140,38 @@ def test_late_kernels_of_dropped_steps_stay_dropped(
         models.AnalysisConfig(warmup_steps=warmup_steps, max_steps=max_steps),
     )
     assert kept["start_ns"].to_list() == expected
+
+
+@pytest.mark.skipif(
+    not (REAL_ASYNC_DDP_DIR / "trace_rank1.json.gz").is_file(),
+    reason="real captures not fetched (python scripts/fetch_real_traces.py l)",
+)
+def test_real_late_work_of_warmup_steps_stays_dropped(
+    tmp_path: pathlib.Path,
+) -> None:
+    report = cta.analyze(
+        REAL_ASYNC_DDP_DIR, cache_dir=tmp_path, aspects=["kernels"]
+    )
+    ((table_paths,),) = report.sources.values()
+    config = models.AnalysisConfig(warmup_steps=2)
+    steps = cache.read_table(table_paths["steps"])
+    kept_steps, _ = step_slicing.slice_steps_and_kernels(
+        steps, pl.DataFrame(), config
+    )
+    window = kept_steps.group_by("rank").agg(
+        pl.col("start_ns").min().alias("from_ns")
+    )
+    for table, late, expected in [
+        ("kernels", 1796, 3896),
+        ("network_ops", 26, 52),
+    ]:
+        events = cache.read_table(table_paths[table])
+        ran_late = events.filter(pl.col("step") < 2).join(window, on="rank")
+        ran_late = ran_late.filter(pl.col("start_ns") >= pl.col("from_ns"))
+        assert ran_late.height == late
+        _, kept = step_slicing.slice_steps_and_kernels(steps, events, config)
+        assert kept.height == expected
+        assert sorted(kept["step"].unique()) == [2, 3]
 
 
 @pytest.mark.parametrize("step", [-1, None, 9])
