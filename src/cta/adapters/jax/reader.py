@@ -38,6 +38,7 @@ from cta.adapters.jax import _parser
 from cta.analysis import alignment
 from cta.analysis import intervals
 from cta.analysis import network
+from cta.analysis import step_slicing
 
 _XPLANE_SUFFIXES = (".xplane.pb.gz", ".xplane.pb")
 _HOST_TRACE_SUFFIX = ".trace.json.gz"
@@ -279,7 +280,7 @@ class JaxAdapter:
 def _assign_steps(
     launch_ns: np.ndarray, step_spans: list[tuple[int, int, int]]
 ) -> tuple[np.ndarray, dict[str, np.ndarray]]:
-    """Assigns each op to the step span that contains its launch time.
+    """Assigns each op to the innermost step span that contains its launch.
 
     Args:
         launch_ns: The launch time of each op.
@@ -289,21 +290,16 @@ def _assign_steps(
         The step of each op (-1 if it is outside every span) and the columns
         of the steps table.
     """
-    step_ids = np.array([span[0] for span in step_spans], dtype=np.int32)
     step_starts_ns = np.array([span[1] for span in step_spans], dtype=np.int64)
     step_ends_ns = np.array([span[2] for span in step_spans], dtype=np.int64)
-    # The candidate span is the last one starting at or before the launch.
-    span_index = np.searchsorted(step_starts_ns, launch_ns, side="right") - 1
-    clamped_index = np.maximum(0, span_index)
-    is_in_span = (span_index >= 0) & (launch_ns <= step_ends_ns[clamped_index])
-    step_of_op = np.where(is_in_span, step_ids[clamped_index], -1)
     step_columns: dict[str, np.ndarray] = {
-        "step": step_ids,
+        "step": np.array([span[0] for span in step_spans], dtype=np.int32),
         "start_ns": step_starts_ns,
         "end_ns": step_ends_ns,
         "duration_ns": step_ends_ns - step_starts_ns,
     }
-    return step_of_op.astype(np.int32), step_columns
+    step_of_op = step_slicing.step_of(launch_ns, pl.DataFrame(step_columns))
+    return step_of_op, step_columns
 
 
 def _is_in_any_span(

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The JAX adapter deleted device ops that were launched in an outer step after an inner one had ended, or in a step that another host thread's step overlapped. They were missing from `kernels` and `network_ops`, so kernel and communication times came out too low. These ops are now kept and belong to the innermost step that is still open (#24).
+
 - When steps nest or overlap, a host call made after an inner step had ended got step -1 in `runtime_calls`, although the outer step was still open. MPI and UCX calls in `network_ops` had the same problem. Only the latest step to start was checked. Each call now gets the innermost step that is still open. The jax adapter's version is now 2.2, kineto's 2.11 and nsys's 2.10, so traces are ingested again once (#24).
 
 - TensorRT layer precisions were read from `ParameterType`, which is the layer's kind, so most layers were listed as `CONVOLUTION`, `CONSTANT` or `REFORMAT` and `low_precision_layer_pct` came out too low: 17.8% for a ResNet-50 that runs fully in FP16. The precision now comes from the data type of the layer's first input or, if it has none, its first output. The trtexec engine adapter's version is now 1.2, so layer info is ingested again once (#103).

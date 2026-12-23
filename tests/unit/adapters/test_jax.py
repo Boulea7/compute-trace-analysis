@@ -91,6 +91,34 @@ def _device_op(
     }
 
 
+def _step_annotation(
+    step_num: int, start_us: float, duration_us: float, tid: int = 1
+) -> dict[str, Any]:
+    """Returns a host `StepTraceAnnotation` span."""
+    return {
+        "ph": "X",
+        "pid": 1,
+        "tid": tid,
+        "name": "train",
+        "ts": start_us,
+        "dur": duration_us,
+        "args": {"step_num": str(step_num)},
+    }
+
+
+def _launch_call(correlation_id: int, start_us: float) -> dict[str, Any]:
+    """Returns a 4 us host launch call."""
+    return {
+        "ph": "X",
+        "pid": 1,
+        "tid": 1,
+        "name": "cuLaunchKernel",
+        "ts": start_us,
+        "dur": 4.0,
+        "args": {"correlation_id": str(correlation_id)},
+    }
+
+
 def _trace_events(
     *, has_step_annotations: bool, devices: int = 2, steps: int = 3
 ) -> list[dict[str, Any]]:
@@ -282,6 +310,41 @@ def test_ops_belong_to_the_step_that_launched_them(
     trace_path = _write_trace(tmp_path / "h.trace.json.gz", events)
     kernels = _ingest(trace_path, tmp_path / "o")["kernels"]
     assert kernels.sort("start_ns")["step"].to_list() == [0, 1]
+
+
+@pytest.mark.parametrize(
+    ("annotations", "expected"),
+    [
+        pytest.param(
+            [(0, 0.0, 1000.0, 1), (1, 100.0, 100.0, 1)],
+            [0, 1, 0, 0],
+            id="nested",
+        ),
+        pytest.param(
+            [(0, 0.0, 600.0, 1), (1, 100.0, 900.0, 2), (2, 300.0, 100.0, 1)],
+            [0, 1, 1, 1],
+            id="overlapping_threads",
+        ),
+    ],
+)
+def test_ops_launched_in_nested_or_overlapping_steps_are_kept(
+    tmp_path: pathlib.Path,
+    annotations: list[tuple[int, float, float, int]],
+    expected: list[int],
+) -> None:
+    events = _process_name_events(1)
+    events += [_step_annotation(*annotation) for annotation in annotations]
+    for i, launch_us in enumerate((50.0, 150.0, 500.0, 900.0, 5000.0)):
+        events.append(_launch_call(i, launch_us))
+        op = _device_op(0, f"all-reduce.{i}", launch_us + 5, 5, i)
+        op["args"]["correlation_id"] = str(i)
+        events.append(op)
+    trace_path = _write_trace(tmp_path / "h.trace.json.gz", events)
+    tables = _ingest(trace_path, tmp_path / "o")
+    assert tables["kernels"]["step"].to_list() == expected
+    assert tables["network_ops"]["step"].to_list() == expected
+    assert tables["runtime_calls"]["step"].to_list() == [*expected, -1]
+    assert tables["runtime"]["calls"].to_list() == [4]
 
 
 def test_host_launch_calls_fill_runtime_and_runtime_calls_tables(
