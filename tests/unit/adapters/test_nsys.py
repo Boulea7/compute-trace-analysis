@@ -506,6 +506,20 @@ def test_step_number_of_nvtx_text(text: str, step: int | None) -> None:
     assert number.tolist() == [-1 if step is None else step]
 
 
+def test_kernel_and_its_launch_call_share_a_nested_step(
+    tmp_path: pathlib.Path,
+) -> None:
+    db_path = _write_nsys_export(
+        tmp_path / "t.sqlite",
+        kernels=[(1, 160, 170, 0, 7, 1), (1, 510, 520, 0, 7, 2)],
+        nvtx=[("step_0", 0, 1000, 42), ("step_1", 100, 200, 42)],
+        runtime=[(1, 42, 150, 155), (2, 42, 500, 505)],
+    )
+    tables = _ingest([db_path], tmp_path / "out")
+    assert tables["kernels"]["step"].to_list() == [1, 0]
+    assert tables["runtime_calls"]["step"].to_list() == [1, 0]
+
+
 @pytest.mark.parametrize("inner", ["writer_0", "step_3000000000"])
 def test_range_that_is_not_a_step_is_a_scope_of_its_step(
     tmp_path: pathlib.Path, inner: str
