@@ -30,24 +30,91 @@ def _step_windows(steps: pl.DataFrame) -> pl.DataFrame:
     )
 
 
-def _kernels_in_steps(
-    kernels: pl.DataFrame, kept_steps: pl.DataFrame
+def _starts_a_step() -> pl.Expr:
+    """Returns whether each row, in start order, starts a new step.
+
+    Rows of one rank and step number that overlap in time are one step that
+    several threads ran at once. The step table does not name the thread, so
+    their kernels cannot be told apart.
+    """
+    latest_end_ns = pl.col("end_ns").cum_max().shift(1).over("rank", "step")
+    return (pl.col("start_ns") >= latest_end_ns).fill_null(True)
+
+
+def with_step_column(
+    events: pl.DataFrame, steps: pl.DataFrame, column: str
 ) -> pl.DataFrame:
-    """Keeps kernels of a kept (rank, step) or inside their rank's window."""
-    kept_step_keys = (
-        kept_steps.select("rank", "step")
-        .unique()
-        .with_columns(pl.lit(True).alias("_ok"))
+    """Adds a column of the step that each event belongs to.
+
+    A rank can repeat a step number, for example when it runs one loop per
+    GPU. An event belongs to the latest step with its rank and number that
+    had started when the event was launched, or when it started if the launch
+    is unknown. An event earlier than every such step gets the first. A step
+    with several overlapping rows takes the column from its first row.
+
+    Args:
+        events: Kernels or calls with ``rank``, ``step`` and ``start_ns``,
+            and optionally ``launch_ns``.
+        steps: Step table with ``rank``, ``step``, ``start_ns``, ``end_ns``
+            and ``column``.
+        column: The column to add.
+
+    Returns:
+        The events in their order, with ``column``; null where no step has
+        the event's rank and number.
+    """
+    keys = ["rank", "step"]
+    time_ns = pl.col("start_ns")
+    if "launch_ns" in events.columns:
+        time_ns = pl.when(pl.col("launch_ns") >= 0).then("launch_ns")
+        time_ns = time_ns.otherwise("start_ns")
+    # A null time sorts first, so the first step also takes earlier events.
+    is_repeat = pl.col("start_ns").cum_count().over(keys) > 1
+    step_rows = (
+        steps.sort("start_ns")
+        .filter(_starts_a_step())
+        .select(
+            *keys, pl.when(is_repeat).then("start_ns").alias("_time_ns"), column
+        )
     )
-    tagged_kernels = kernels.join(
-        kept_step_keys, on=["rank", "step"], how="left"
-    ).join(_step_windows(kept_steps), on="rank", how="left")
+    event_rows = events.select(*keys, time_ns.alias("_time_ns"))
+    matched = (
+        pl.concat(
+            [step_rows, event_rows.with_row_index("_event")],
+            how="diagonal_relaxed",
+        )
+        .sort("_time_ns", "_event")
+        .with_columns(pl.col(column).forward_fill().over(keys))
+        .filter(pl.col("_event").is_not_null())
+        .sort("_event")
+    )
+    return events.with_columns(matched[column])
+
+
+def _kernels_in_steps(
+    kernels: pl.DataFrame, steps: pl.DataFrame
+) -> pl.DataFrame:
+    """Keeps kernels of kept steps, and untagged ones in the kept window.
+
+    A kernel of a dropped step stays out even when it runs inside the window,
+    because GPU work can lag behind the step that launched it.
+
+    Args:
+        kernels: The kernels or calls to filter.
+        steps: Every step, with a boolean ``_kept`` column.
+
+    Returns:
+        The kept kernels.
+    """
     in_window = (pl.col("start_ns") >= pl.col("_w0")) & (
         pl.col("end_ns") <= pl.col("_w1")
     )
-    return tagged_kernels.filter(
-        pl.col("_ok").fill_null(False) | in_window
-    ).drop("_ok", "_w0", "_w1")
+    return (
+        with_step_column(kernels, steps, "_kept")
+        .join(_step_windows(steps.filter("_kept")), on="rank", how="left")
+        .filter(pl.col("_kept").fill_null(in_window))
+        .drop("_kept", "_w0", "_w1")
+    )
 
 
 def _slice_steps_and_kernels_impl(
@@ -67,21 +134,19 @@ def _slice_steps_and_kernels_impl(
         kernels = kernels.filter(pl.col("device").is_in(list(config.devices)))
     if steps.is_empty():
         return steps, kernels
-    kept_steps = steps.sort("rank", "start_ns").with_columns(
-        pl.col("start_ns").cum_count().over("rank").alias("_i")
-    )
-    if (config.warmup_steps or config.max_steps) and kept_steps.select(
-        "rank", "step"
-    ).is_duplicated().any():
-        # Bound each occurrence before slicing drops its successor.
-        kept_steps = kept_steps.with_columns(
-            pl.col("start_ns")
-            .shift(-1)
-            .over("rank", "step")
-            .alias("_next_start_ns")
+    steps = (
+        steps.sort("rank", "start_ns")
+        .with_columns(_starts_a_step().alias("_is_new"))
+        .with_columns(
+            pl.when("_is_new")
+            .then(pl.col("_is_new").cum_sum().over("rank"))
+            .alias("_i")
         )
-    steps_on_longest_rank = int(kept_steps["_i"].to_numpy().max())
-    if config.warmup_steps > 0 and steps_on_longest_rank <= config.warmup_steps:
+        .with_columns(pl.col("_i").forward_fill().over("rank", "step"))
+    )
+    steps_on_longest_rank = int(steps["_i"].to_numpy().max())
+    warmup_steps = max(config.warmup_steps, 0)
+    if steps_on_longest_rank <= warmup_steps:
         warnings.warn(
             f"--warmup-steps={config.warmup_steps} but a rank has at most "
             f"{steps_on_longest_rank} step(s) "
@@ -89,21 +154,16 @@ def _slice_steps_and_kernels_impl(
             RuntimeWarning,
             stacklevel=3,
         )
-    elif config.warmup_steps > 0:
-        kept_steps = kept_steps.filter(pl.col("_i") > config.warmup_steps)
-    if config.max_steps is not None and config.max_steps > 0:
-        kept_steps = (
-            kept_steps.with_columns(
-                pl.col("start_ns").cum_count().over("rank").alias("_j")
-            )
-            .filter(pl.col("_j") <= config.max_steps)
-            .drop("_j")
-        )
-    kept_steps = kept_steps.drop("_i")
+        warmup_steps = 0
+    is_kept = pl.col("_i") > warmup_steps
+    if config.max_steps is not None:
+        is_kept &= pl.col("_i") <= warmup_steps + config.max_steps
+    steps = steps.with_columns(is_kept.alias("_kept")).drop("_i", "_is_new")
+    kept_steps = steps.filter("_kept").drop("_kept")
 
     if kernels.is_empty() or kept_steps.height == steps.height:
         return kept_steps, kernels
-    return kept_steps, _kernels_in_steps(kernels, kept_steps)
+    return kept_steps, _kernels_in_steps(kernels, steps)
 
 
 def slice_steps_and_kernels(
@@ -113,24 +173,22 @@ def slice_steps_and_kernels(
 ) -> tuple[pl.DataFrame, pl.DataFrame]:
     """Restricts steps and kernels to the requested ranks, devices and steps.
 
-    When warm-up or a step limit is set and a rank repeats a step number,
-    the returned steps include ``_next_start_ns``. It records the next start
-    of the same step number on that rank before slicing, or null for the
-    last occurrence. Overlap uses it to bound asynchronous kernel launches.
+    Each row of the step table counts as one step, also when a rank repeats a
+    step number, unless rows of the same number overlap in time: those are
+    kept or dropped together (see :func:`with_step_column`).
     """
     session = cache.active_session()
     if session is None:
         return _slice_steps_and_kernels_impl(steps, kernels, config)
-    key = (
-        id(steps),
-        id(kernels),
-        config.ranks,
-        config.devices,
-        config.warmup_steps,
-        config.max_steps,
-    )
     return session.get_or_compute_slice(
-        key, lambda: _slice_steps_and_kernels_impl(steps, kernels, config)
+        (steps, kernels),
+        (
+            config.ranks,
+            config.devices,
+            config.warmup_steps,
+            config.max_steps,
+        ),
+        lambda: _slice_steps_and_kernels_impl(steps, kernels, config),
     )
 
 

@@ -349,9 +349,8 @@ def _trace_format_tables(
     )
     steps = _with_step_index(steps)
     origins = _rank_origins(steps, kernels)
-    step_index = steps.select("rank", "step", "idx").unique(["rank", "step"])
     if kernels.height:
-        kernels = kernels.join(step_index, on=["rank", "step"], how="left")
+        kernels = step_slicing.with_step_column(kernels, steps, "idx")
         kernels = _with_times(kernels, origins)
     yield "steps", _with_times(steps, origins)
     yield "kernels", kernels
@@ -370,7 +369,7 @@ def _trace_format_tables(
                 steps_raw, raw_calls, config
             )
         if calls.height:
-            calls = calls.join(step_index, on=["rank", "step"], how="left")
+            calls = step_slicing.with_step_column(calls, steps, "idx")
             yield source, _with_times(calls, origins)
     gpu_metrics_key = f"{trace_format}.gpu_metrics"
     if gpu_metrics_key in table_paths:

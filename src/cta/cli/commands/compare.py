@@ -31,6 +31,7 @@ def compare_command(
         int | None,
         typer.Option(
             "--warmup-steps",
+            min=0,
             help="Skip initial warmup steps/iterations (overrides manifest).",
         ),
     ] = None,
@@ -38,6 +39,7 @@ def compare_command(
         int | None,
         typer.Option(
             "--max-steps",
+            min=1,
             help="Max steps/iterations to analyze (overrides manifest).",
         ),
     ] = None,

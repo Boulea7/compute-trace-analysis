@@ -276,6 +276,23 @@ def test_manifest_mode_honors_cli_overrides(tmp_path: pathlib.Path) -> None:
     assert "ignored when --manifest" in result.output
 
 
+@pytest.mark.parametrize("command", ["analyze", "compare", "plot"])
+@pytest.mark.parametrize(
+    ("option", "value"), [("--max-steps", "0"), ("--warmup-steps", "-1")]
+)
+def test_step_limits_out_of_range_are_usage_errors(
+    chakra_pair: ChakraPair, command: str, option: str, value: str
+) -> None:
+    baseline_dir, candidate_dir, _ = chakra_pair
+    traces = [str(baseline_dir)]
+    if command == "compare":
+        traces.append(str(candidate_dir))
+    result = cli_runner.invoke(cli_app.app, [command, *traces, option, value])
+    assert result.exit_code == 2
+    plain_output = re.sub(r"\x1b\[[0-9;]*m", "", result.output)
+    assert f"Invalid value for '{option}'" in plain_output
+
+
 def test_cache_hits_for_copied_trace(
     chakra_pair: ChakraPair,
     tmp_path: pathlib.Path,

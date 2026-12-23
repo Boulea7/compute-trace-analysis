@@ -184,6 +184,16 @@ def _check_distinct_ids(groups: Sequence[models.TrialGroup]) -> None:
         raise ValueError(f"Group ids must be unique: {'; '.join(shared)}")
 
 
+def _check_step_limits(config: models.AnalysisConfig) -> None:
+    """Raises ValueError if a step option is out of range."""
+    if config.warmup_steps < 0:
+        raise ValueError(
+            f"warmup_steps must be >= 0, got {config.warmup_steps}"
+        )
+    if config.max_steps is not None and config.max_steps < 1:
+        raise ValueError(f"max_steps must be >= 1, got {config.max_steps}")
+
+
 def run_comparison(
     groups: Sequence[models.TrialGroup],
     config: models.AnalysisConfig | None = None,
@@ -199,14 +209,15 @@ def run_comparison(
 
     Raises:
         ValueError: There are no groups, two groups share an id, the groups
-            have no trace format or tables in common, a requested aspect
-            does not apply, or a gate metric is not reported and
-            ``allow_missing_gates`` is False.
+            have no trace format or tables in common, a step option is out
+            of range, a requested aspect does not apply, or a gate metric is
+            not reported and ``allow_missing_gates`` is False.
     """
     if not groups:
         raise ValueError("Analysis requires at least 1 trace group")
     _check_distinct_ids(groups)
     config = config or models.AnalysisConfig()
+    _check_step_limits(config)
     group_tuple = tuple(groups)
     common_formats = set.intersection(*(g.formats for g in group_tuple))
     per_group_formats = [g.formats for g in group_tuple]

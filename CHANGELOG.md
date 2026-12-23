@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- When a rank ran two loops that both number their steps from 0, such as one per GPU, `--warmup-steps` and `--max-steps` picked steps by row but kernels by step number, so they kept kernels of the other loop. On a two-GPU capture, `--max-steps 1` counted 32 kernels instead of 16, and `--warmup-steps 1` kept the 16 kernels of the step it had dropped. Each kernel, network call and runtime call now goes with the latest step of its number that had started. Steps of the same number that overlap in time, as when two threads run the same loop, count as one step and are kept or dropped together. Plots use the same rule, so `steps=a:b` no longer mixes the loops (#98).
+
+- `--max-steps 0` and negative values were read as no limit, and a negative `--warmup-steps` was ignored. Both are now errors, on the command line, in a manifest and in the Python API (#25).
+
+- Step slices were cached under the memory addresses of their tables, and an address can be reused once a table is freed. An aspect that slices a temporary table could then get the slice of another trial. The cache now keeps the tables it has sliced until the run ends (#25).
+
+- `--warmup-steps` and `--max-steps` kept kernels of dropped steps when the GPU ran them during a kept step, so late warm-up kernels were counted. Network calls and runtime calls had the same problem. Only work that belongs to no step is now kept by its time. `overlap` leaves the time a GPU spent only on dropped work out of its window, and counts a GPU that ran nothing in the kept steps as idle (#25).
+
 - A Kineto trace without GPU work counted its CUDA API calls in `runtime` but left `runtime_calls` empty. The calls are now listed there with their steps (#24).
 
 - A JAX host trace without device ops lost its `StepTraceAnnotation` steps and its API call totals, and all its calls had step -1 in `runtime_calls`. Its steps and runtime totals are now written, and its calls are matched to its steps (#24).

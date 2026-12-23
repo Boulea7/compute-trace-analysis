@@ -127,6 +127,23 @@ def _kineto_trace(
     return path
 
 
+def test_kernels_get_the_index_of_their_own_loop(
+    tmp_path: pathlib.Path,
+) -> None:
+    trace_path = _kineto_trace(tmp_path / "t.json", steps=4)
+    trace_path.write_text(
+        trace_path.read_text()
+        .replace("ProfilerStep#2", "ProfilerStep#0")
+        .replace("ProfilerStep#3", "ProfilerStep#1")
+    )
+    report = cta.analyze(trace_path, label="A", cache_dir=tmp_path / "c")
+    kernels = context.DataContext(report).frame("kernels")
+    for name in kernels["name"].unique():
+        rows = kernels.filter(pl.col("name") == name).sort("t_ms")
+        assert rows["step"].to_list() == [0, 1, 0, 1]
+        assert rows["idx"].to_list() == [0, 1, 2, 3]
+
+
 def test_registry_catalog_aliases_and_unknown_option_errors() -> None:
     catalog = {kind.name: kind for kind in viz_registry.kind_catalog()}
     assert set(catalog) == _EXPECTED_KINDS

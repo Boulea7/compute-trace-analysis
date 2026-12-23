@@ -80,9 +80,9 @@ class AnalysisConfig:
     Attributes:
         aspects: Names of the aspects to run. None runs every default-enabled
             aspect that applies to the formats all groups share.
-        warmup_steps: Number of leading steps to drop as warm-up.
-        max_steps: Maximum number of steps to keep after warm-up; None keeps
-            all of them.
+        warmup_steps: Number of leading steps to drop as warm-up; 0 or more.
+        max_steps: Maximum number of steps to keep after warm-up, at least 1;
+            None keeps all of them.
         gates: Regression gates: metric name -> allowed regression in
             percent. The sign is ignored, and every candidate is checked
             against the baseline.
