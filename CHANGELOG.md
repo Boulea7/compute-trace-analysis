@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `--warmup-steps` and `--max-steps` kept kernels of dropped steps when the GPU ran them during a kept step, so late warm-up kernels were counted. Network calls and runtime calls had the same problem. Only work that belongs to no step is now kept by its time. `overlap` leaves the time a GPU spent only on dropped work out of its window, and counts a GPU that ran nothing in the kept steps as idle (#25).
+
 - A Kineto trace without GPU work counted its CUDA API calls in `runtime` but left `runtime_calls` empty. The calls are now listed there with their steps (#24).
 
 - A JAX host trace without device ops lost its `StepTraceAnnotation` steps and its API call totals, and all its calls had step -1 in `runtime_calls`. Its steps and runtime totals are now written, and its calls are matched to its steps (#24).

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import pathlib
 
 import numpy as np
@@ -22,19 +23,39 @@ _GPU_METRIC_PATTERNS = (
 )
 
 
+def _timeline_overlap(
+    kernels: pl.DataFrame, window: tuple[int | None, int | None]
+) -> intervals.OverlapBreakdown:
+    """Splits the window of one device into compute, comm and idle time."""
+    compute = kernels.filter(pl.col("category") == "compute")
+    comm = kernels.filter(pl.col("category").is_in(["comm", "memcpy"]))
+    return intervals.compute_timeline_overlap(
+        compute["start_ns"].to_numpy(),
+        compute["end_ns"].to_numpy(),
+        comm["start_ns"].to_numpy(),
+        comm["end_ns"].to_numpy(),
+        window_start=window[0],
+        window_end=window[1],
+    )
+
+
 def _overlap_per_device(
-    steps: pl.DataFrame, kernels: pl.DataFrame
+    steps: pl.DataFrame, kernels: pl.DataFrame, all_kernels: pl.DataFrame
 ) -> tuple[int, int, int, int, int]:
     """Sums compute/comm overlap over every (rank, device) timeline.
 
     Each device is its own timeline and each rank has its own clock, so
     each rank's window spans its steps and the kernels they launched, even
     when a kernel runs after its CPU step ends. Devices share that window.
+    Time a device spent only on kernels that were not kept, such as late
+    warm-up work, is not idle and is left out of its window.
 
     Args:
         steps: Kept steps, used for each rank's window.
         kernels: Kept kernels with ``rank``, ``step``, ``device``, ``category``,
             ``start_ns`` and ``end_ns`` columns.
+        all_kernels: The kernels of every step, kept or not. Each of their
+            devices is a timeline, also one without kept kernels.
 
     Returns:
         ``(compute_only, comm_only, overlap, idle, window)`` in ns.
@@ -70,31 +91,21 @@ def _overlap_per_device(
         .iter_rows(named=True)
     }
     totals_ns = [0, 0, 0, 0, 0]
-    for (rank, _device), device_kernels in kernels.group_by(
-        ["rank", "device"], maintain_order=True
-    ):
-        window_start_ns, window_end_ns = window_by_rank.get(
-            int(rank), (None, None)
-        )
-        compute = device_kernels.filter(pl.col("category") == "compute")
-        comm = device_kernels.filter(
-            pl.col("category").is_in(["comm", "memcpy"])
-        )
-        overlap = intervals.compute_timeline_overlap(
-            compute["start_ns"].to_numpy(),
-            compute["end_ns"].to_numpy(),
-            comm["start_ns"].to_numpy(),
-            comm["end_ns"].to_numpy(),
-            window_start=window_start_ns,
-            window_end=window_end_ns,
-        )
-        parts_ns = (
+    kept_by_device = kernels.partition_by("rank", "device", as_dict=True)
+    all_by_device = all_kernels.partition_by("rank", "device", as_dict=True)
+    for (rank, device), device_kernels in all_by_device.items():
+        window = window_by_rank.get(rank, (None, None))
+        kept = kept_by_device.get((rank, device), kernels.clear())
+        overlap = _timeline_overlap(kept, window)
+        idle_ns = overlap.idle_ns
+        if rank in window_by_rank:
+            idle_ns = _timeline_overlap(device_kernels, window).idle_ns
+        busy_ns = (
             overlap.compute_only_ns,
             overlap.comm_only_ns,
             overlap.overlap_ns,
-            overlap.idle_ns,
-            overlap.window_ns,
         )
+        parts_ns = (*busy_ns, idle_ns, sum(busy_ns) + idle_ns)
         for i, part_ns in enumerate(parts_ns):
             totals_ns[i] += part_ns
     return totals_ns[0], totals_ns[1], totals_ns[2], totals_ns[3], totals_ns[4]
@@ -137,6 +148,7 @@ class OverlapAspect(plugins.Aspect):
             ``share_Exposed-Comm``, ``share_Idle-Bubble``) as scalars.
         """
         labels = [group.label for group in groups]
+        unlimited = dataclasses.replace(config, warmup_steps=0, max_steps=None)
         trials: list[dict[str, list[float]]] = []
         scalars: dict[str, dict[str, float]] = {}
 
@@ -161,8 +173,11 @@ class OverlapAspect(plugins.Aspect):
                     steps_raw, kernels_raw, config
                 )
                 if kernels.height:
+                    _, all_kernels = step_slicing.slice_steps_and_kernels(
+                        steps_raw, kernels_raw, unlimited
+                    )
                     compute_only, comm_only, overlap, idle, window = (
-                        _overlap_per_device(steps, kernels)
+                        _overlap_per_device(steps, kernels, all_kernels)
                     )
                     comm_total = comm_only + overlap
                     metric_values["compute_only_ms"].append(compute_only / 1e6)

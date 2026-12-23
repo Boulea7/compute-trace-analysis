@@ -31,23 +31,30 @@ def _step_windows(steps: pl.DataFrame) -> pl.DataFrame:
 
 
 def _kernels_in_steps(
-    kernels: pl.DataFrame, kept_steps: pl.DataFrame
+    kernels: pl.DataFrame, steps: pl.DataFrame, kept_steps: pl.DataFrame
 ) -> pl.DataFrame:
-    """Keeps kernels of a kept (rank, step) or inside their rank's window."""
-    kept_step_keys = (
-        kept_steps.select("rank", "step")
+    """Keeps kernels of kept steps, and untagged ones in the kept window.
+
+    A kernel of a dropped step stays out even when it runs inside the window,
+    because GPU work can lag behind the step that launched it.
+    """
+    keys = ["rank", "step"]
+    kept_keys = kept_steps.select(*keys, pl.lit(True).alias("_kept")).unique()
+    step_keys = (
+        steps.select(keys)
         .unique()
-        .with_columns(pl.lit(True).alias("_ok"))
+        .join(kept_keys, on=keys, how="left")
+        .with_columns(pl.col("_kept").fill_null(False))
     )
-    tagged_kernels = kernels.join(
-        kept_step_keys, on=["rank", "step"], how="left"
-    ).join(_step_windows(kept_steps), on="rank", how="left")
     in_window = (pl.col("start_ns") >= pl.col("_w0")) & (
         pl.col("end_ns") <= pl.col("_w1")
     )
-    return tagged_kernels.filter(
-        pl.col("_ok").fill_null(False) | in_window
-    ).drop("_ok", "_w0", "_w1")
+    return (
+        kernels.join(step_keys, on=keys, how="left")
+        .join(_step_windows(kept_steps), on="rank", how="left")
+        .filter(pl.col("_kept").fill_null(in_window))
+        .drop("_kept", "_w0", "_w1")
+    )
 
 
 def _slice_steps_and_kernels_impl(
@@ -103,7 +110,7 @@ def _slice_steps_and_kernels_impl(
 
     if kernels.is_empty() or kept_steps.height == steps.height:
         return kept_steps, kernels
-    return kept_steps, _kernels_in_steps(kernels, kept_steps)
+    return kept_steps, _kernels_in_steps(kernels, steps, kept_steps)
 
 
 def slice_steps_and_kernels(

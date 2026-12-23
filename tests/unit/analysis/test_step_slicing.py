@@ -1,4 +1,4 @@
-"""Tests for mapping times to steps."""
+"""Tests for step windows and for mapping times to steps."""
 
 from __future__ import annotations
 
@@ -6,6 +6,8 @@ import numpy as np
 import polars as pl
 import pytest
 
+from cta import models
+from cta import table_schemas
 from cta.analysis import step_slicing
 
 
@@ -87,3 +89,66 @@ def test_step_of_without_steps_or_times() -> None:
     times = np.array([1, 2], dtype=np.int64)
     assert step_slicing.step_of(times, _steps()).tolist() == [-1, -1]
     assert step_slicing.step_of(times[:0], _steps((0, 0, 5))).tolist() == []
+
+
+def _three_steps() -> pl.DataFrame:
+    return _steps((0, 0, 100), (1, 100, 200), (2, 200, 300)).with_columns(
+        pl.lit(0, dtype=pl.Int32).alias("rank")
+    )
+
+
+def _events(*rows: tuple[int | None, int, int]) -> pl.DataFrame:
+    return pl.DataFrame(
+        rows,
+        schema={"step": pl.Int32, "start_ns": pl.Int64, "end_ns": pl.Int64},
+        orient="row",
+    ).with_columns(
+        pl.lit(0, dtype=pl.Int32).alias("rank"),
+        pl.lit(0, dtype=pl.Int32).alias("device"),
+    )
+
+
+@pytest.mark.parametrize(
+    ("warmup_steps", "max_steps", "expected"),
+    [
+        pytest.param(1, None, [120, 220, 310], id="warmup"),
+        pytest.param(0, 1, [110], id="limit"),
+        pytest.param(1, 1, [120], id="warmup_and_limit"),
+        pytest.param(0, None, [110, 120, 220, 310], id="all"),
+    ],
+)
+def test_late_kernels_of_dropped_steps_stay_dropped(
+    warmup_steps: int, max_steps: int | None, expected: list[int]
+) -> None:
+    kernels = _events(
+        (0, 110, 150), (1, 120, 160), (2, 220, 260), (2, 310, 350)
+    )
+    _, kept = step_slicing.slice_steps_and_kernels(
+        _three_steps(),
+        kernels,
+        models.AnalysisConfig(warmup_steps=warmup_steps, max_steps=max_steps),
+    )
+    assert kept["start_ns"].to_list() == expected
+
+
+@pytest.mark.parametrize("step", [-1, None, 9])
+def test_kernels_without_a_step_are_kept_inside_the_window_only(
+    step: int | None,
+) -> None:
+    kernels = _events((step, 50, 90), (step, 110, 150), (step, 290, 310))
+    _, kept = step_slicing.slice_steps_and_kernels(
+        _three_steps(), kernels, models.AnalysisConfig(warmup_steps=1)
+    )
+    assert kept["start_ns"].to_list() == [110]
+
+
+def test_late_network_calls_of_dropped_steps_stay_dropped() -> None:
+    calls = _events((0, 110, 150), (1, 120, 160), (-1, 130, 140))
+    ops = pl.concat(
+        [pl.DataFrame(schema=table_schemas.NETWORK_OPS), calls],
+        how="diagonal",
+    )
+    kept = step_slicing.slice_network_ops(
+        _three_steps(), ops, models.AnalysisConfig(warmup_steps=1)
+    )
+    assert kept["start_ns"].to_list() == [120, 130]

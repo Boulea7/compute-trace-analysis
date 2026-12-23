@@ -27,7 +27,13 @@ def test_only_launched_kernels_extend_the_shared_rank_window() -> None:
             "end_ns": [230, 240, 150, 950],
         }
     )
-    assert overlap._overlap_per_device(steps, kernels) == (30, 30, 20, 200, 280)
+    assert overlap._overlap_per_device(steps, kernels, kernels) == (
+        30,
+        30,
+        20,
+        200,
+        280,
+    )
 
 
 def test_repeated_step_number_does_not_stretch_the_window() -> None:
@@ -52,7 +58,13 @@ def test_repeated_step_number_does_not_stretch_the_window() -> None:
     kept_steps, kept_kernels = step_slicing.slice_steps_and_kernels(
         steps, kernels, models.AnalysisConfig(max_steps=1)
     )
-    assert overlap._overlap_per_device(kept_steps, kept_kernels)[4] == 300
+    assert overlap._overlap_per_device(kept_steps, kept_kernels, kernels) == (
+        100,
+        0,
+        0,
+        200,
+        300,
+    )
 
 
 def test_middle_occurrence_keeps_its_tail_but_not_adjacent_steps() -> None:
@@ -77,7 +89,38 @@ def test_middle_occurrence_keeps_its_tail_but_not_adjacent_steps() -> None:
     kept = step_slicing.slice_steps_and_kernels(
         steps, kernels, models.AnalysisConfig(warmup_steps=1, max_steps=1)
     )
-    assert overlap._overlap_per_device(*kept) == (30, 0, 0, 150, 180)
+    assert overlap._overlap_per_device(*kept, kernels) == (
+        30,
+        0,
+        0,
+        150,
+        180,
+    )
+
+
+def test_time_spent_on_dropped_kernels_is_not_idle() -> None:
+    steps = pl.DataFrame(
+        {
+            "rank": [0, 0],
+            "step": [0, 1],
+            "start_ns": [0, 100],
+            "end_ns": [100, 200],
+        }
+    )
+    kernels = pl.DataFrame(
+        {
+            "rank": [0, 0, 0],
+            "device": [0, 0, 1],
+            "step": [0, 1, 0],
+            "category": ["compute", "comm", "compute"],
+            "start_ns": [50, 150, 50],
+            "end_ns": [170, 220, 130],
+        }
+    )
+    kept = step_slicing.slice_steps_and_kernels(
+        steps, kernels, models.AnalysisConfig(warmup_steps=1)
+    )
+    assert overlap._overlap_per_device(*kept, kernels) == (0, 70, 0, 90, 160)
 
 
 @pytest.mark.skipif(
