@@ -21,6 +21,19 @@ from cta.adapters.trtexec import reader as trt_reader
 from tests._fixtures import jtop
 from tests._fixtures import trtexec
 
+REAL_TRTEXEC_DIR = (
+    pathlib.Path(__file__).resolve().parents[2] / "data_real" / "k" / "trtexec"
+)
+
+
+def _real_run(name: str) -> pathlib.Path:
+    run_dir = REAL_TRTEXEC_DIR / name
+    if len(list(run_dir.glob("*.json"))) != 3:
+        pytest.skip(
+            "real captures not fetched (python scripts/fetch_real_traces.py k)"
+        )
+    return run_dir
+
 
 def _summary_by_metric(
     report: models.Report, aspect_name: str
@@ -310,6 +323,62 @@ def test_trtexec_report_uses_only_complete_trials(
     layers = comparison.aspects["layer_fusion"].details["by_layer"]
     assert set(layers["name"]) == {"Conv", "Relu", "Conv + Relu"}
     assert layers.filter(pl.col("name") == "Relu")["baseline"][0] == 1.0
+
+
+@pytest.mark.parametrize("run", ["resnet50_fp32", "resnet50_fp16"])
+def test_real_profile_total_over_count_matches_average(
+    tmp_path: pathlib.Path, run: str
+) -> None:
+    source = _real_run(run) / "profile.json"
+    without_averages = tmp_path / "profile.json"
+    without_averages.write_text(
+        json.dumps(
+            [
+                {
+                    key: value
+                    for key, value in record.items()
+                    if key not in ("averageMs", "medianMs")
+                }
+                for record in json.loads(source.read_text())
+            ]
+        )
+    )
+    adapter = trt_reader.TrtLayerProfileAdapter()
+    profiles: list[pl.DataFrame] = []
+    for path in (source, without_averages):
+        artifact = models.TraceArtifact(adapter.format_name, (path,))
+        tables = adapter.ingest(artifact, tmp_path / f"tables{len(profiles)}")
+        profiles.append(pl.read_parquet(tables["trt_profile"]))
+    expected, actual = profiles
+    assert actual["name"].to_list() == expected["name"].to_list()
+    averages = expected["avg_ms"].to_list()
+    assert actual["avg_ms"].to_list() == pytest.approx(averages, rel=1e-5)
+    assert actual["median_ms"].to_list() == actual["avg_ms"].to_list()
+
+
+@pytest.mark.parametrize(
+    ("run", "total_ms", "layers", "queries"),
+    [
+        ("resnet50_fp32", 2.24731723, 154, 1563),
+        ("resnet50_fp16", 0.97040653, 152, 4887),
+    ],
+)
+def test_real_trtexec_run_reports_layers_and_queries(
+    tmp_path: pathlib.Path,
+    run: str,
+    total_ms: float,
+    layers: int,
+    queries: int,
+) -> None:
+    report = cta.analyze(
+        _real_run(run), cache_dir=tmp_path / "cache", label="run"
+    )
+    fusion = _summary_by_metric(report, "layer_fusion")
+    assert fusion["total_layer_ms"]["run"] == pytest.approx(total_ms)
+    assert fusion["layer_count"]["run"] == layers
+    assert (
+        _summary_by_metric(report, "latency")["total_steps"]["run"] == queries
+    )
 
 
 def test_trtexec_engine_null_metadata(tmp_path: pathlib.Path) -> None:
