@@ -38,6 +38,7 @@ from cta.adapters.jax import _parser
 from cta.analysis import alignment
 from cta.analysis import intervals
 from cta.analysis import network
+from cta.analysis import step_slicing
 
 _XPLANE_SUFFIXES = (".xplane.pb.gz", ".xplane.pb")
 _HOST_TRACE_SUFFIX = ".trace.json.gz"
@@ -159,7 +160,7 @@ def select_sources(paths: Sequence[pathlib.Path]) -> list[pathlib.Path]:
     return sorted(set(selected)) or sorted(paths)
 
 
-@plugins.register_adapter("jax", version="2.1")
+@plugins.register_adapter("jax", version="2.2")
 class JaxAdapter:
     """Reads JAX profiler traces into kernels, steps and runtime tables.
 
@@ -169,7 +170,7 @@ class JaxAdapter:
     """
 
     format_name = "jax"
-    version = "2.1"
+    version = "2.2"
 
     def detect(self, path: pathlib.Path) -> bool:
         """Checks whether a file is a JAX/XProf or Perfetto profiler trace.
@@ -279,7 +280,7 @@ class JaxAdapter:
 def _assign_steps(
     launch_ns: np.ndarray, step_spans: list[tuple[int, int, int]]
 ) -> tuple[np.ndarray, dict[str, np.ndarray]]:
-    """Assigns each op to the step span that contains its launch time.
+    """Assigns each op to the innermost step span that contains its launch.
 
     Args:
         launch_ns: The launch time of each op.
@@ -289,21 +290,16 @@ def _assign_steps(
         The step of each op (-1 if it is outside every span) and the columns
         of the steps table.
     """
-    step_ids = np.array([span[0] for span in step_spans], dtype=np.int32)
     step_starts_ns = np.array([span[1] for span in step_spans], dtype=np.int64)
     step_ends_ns = np.array([span[2] for span in step_spans], dtype=np.int64)
-    # The candidate span is the last one starting at or before the launch.
-    span_index = np.searchsorted(step_starts_ns, launch_ns, side="right") - 1
-    clamped_index = np.maximum(0, span_index)
-    is_in_span = (span_index >= 0) & (launch_ns <= step_ends_ns[clamped_index])
-    step_of_op = np.where(is_in_span, step_ids[clamped_index], -1)
     step_columns: dict[str, np.ndarray] = {
-        "step": step_ids,
+        "step": np.array([span[0] for span in step_spans], dtype=np.int32),
         "start_ns": step_starts_ns,
         "end_ns": step_ends_ns,
         "duration_ns": step_ends_ns - step_starts_ns,
     }
-    return step_of_op.astype(np.int32), step_columns
+    step_of_op = step_slicing.step_of(launch_ns, pl.DataFrame(step_columns))
+    return step_of_op, step_columns
 
 
 def _is_in_any_span(
@@ -433,25 +429,6 @@ def _ingest_shard(
     """
     runtime_by_name = {} if runtime_by_name is None else runtime_by_name
     names: list[str] = columns["names"]
-    empty_steps = pl.DataFrame(schema=table_schemas.STEPS)
-    if not len(columns["op_name"]):
-        calls = runtime_calls.runtime_calls_frame(
-            names,
-            columns["rcall_name"],
-            columns["rcall_start"],
-            columns["rcall_end"],
-            columns["rcall_thread"],
-            columns["rcall_correlation"],
-            rank,
-            empty_steps,
-        )
-        return (
-            pl.DataFrame(schema=table_schemas.KERNELS),
-            empty_steps,
-            pl.DataFrame(schema=table_schemas.NETWORK_OPS),
-            calls,
-        )
-
     order = np.argsort(columns["op_start"], kind="stable")
     op_name_codes = columns["op_name"][order]
     starts_ns = columns["op_start"][order]
@@ -461,6 +438,98 @@ def _ingest_shard(
     op_hlo_op = columns["op_hlo_op"][order]
     op_hlo_module = columns["op_hlo_module"][order]
     row_count = len(op_name_codes)
+
+    # An op belongs to the step whose host code launched it; ops without a
+    # known launch use their own start.
+    launch_ns = intervals.launch_or_start(op_launch_ns, starts_ns)
+
+    if len(columns["step_id"]):
+        annotated = list(
+            zip(
+                columns["step_id"].tolist(),
+                columns["step_start"].tolist(),
+                columns["step_end"].tolist(),
+                strict=True,
+            )
+        )
+        step_spans = sorted(
+            set(annotated), key=lambda span: (span[1], span[0], span[2])
+        )
+    elif not row_count:
+        step_spans = []
+    else:
+        warnings.warn(
+            f"{source}: no jax.profiler.StepTraceAnnotation step markers; "
+            "each host-side execution of the busiest jitted module is "
+            "treated as a step (mark steps with "
+            "StepTraceAnnotation(name, step_num=i) for exact boundaries).",
+            RuntimeWarning,
+            stacklevel=3,
+        )
+        step_spans = _infer_module_steps(
+            names,
+            op_hlo_module,
+            op_hlo_op,
+            durations_ns,
+            columns["exec_module"],
+            columns["exec_start"],
+            columns["exec_end"],
+        )
+
+    step_columns: dict[str, Any]
+    if step_spans or not row_count:
+        step_of_op, step_columns = _assign_steps(launch_ns, step_spans)
+    else:
+        step_of_op = np.zeros(row_count, dtype=np.int32)
+        first_start_ns, last_end_ns = int(starts_ns.min()), int(ends_ns.max())
+        step_columns = {
+            "step": [0],
+            "start_ns": [first_start_ns],
+            "end_ns": [last_end_ns],
+            "duration_ns": [last_end_ns - first_start_ns],
+        }
+    steps = table_schemas.conform(
+        pl.DataFrame(step_columns).with_columns(pl.lit(rank).alias("rank")),
+        table_schemas.STEPS,
+    )
+
+    # Like the kernels, only the API calls made inside a step count in runtime.
+    rcall_starts_ns = columns["rcall_start"]
+    if len(rcall_starts_ns):
+        is_in_step = _is_in_any_span(rcall_starts_ns, step_spans)
+        in_step_codes = columns["rcall_name"][is_in_step]
+        if len(in_step_codes):
+            in_step_durs = (
+                columns["rcall_end"][is_in_step] - rcall_starts_ns[is_in_step]
+            )
+            uniq_codes, first_pos, inv = np.unique(
+                in_step_codes, return_index=True, return_inverse=True
+            )
+            dur_sums = np.bincount(inv, weights=in_step_durs).astype(np.int64)
+            call_counts = np.bincount(inv).astype(np.int64)
+            for idx in np.argsort(first_pos).tolist():
+                api_name = names[int(uniq_codes[idx])]
+                totals = runtime_by_name.setdefault(api_name, [0, 0])
+                totals[0] += int(dur_sums[idx])
+                totals[1] += int(call_counts[idx])
+
+    calls = runtime_calls.runtime_calls_frame(
+        names,
+        columns["rcall_name"],
+        columns["rcall_start"],
+        columns["rcall_end"],
+        columns["rcall_thread"],
+        columns["rcall_correlation"],
+        rank,
+        steps,
+    )
+    if not row_count:
+        return (
+            pl.DataFrame(schema=table_schemas.KERNELS),
+            steps,
+            pl.DataFrame(schema=table_schemas.NETWORK_OPS),
+            calls,
+        )
 
     names_arr = np.array(names, dtype=object)
     used_codes, name_rows = np.unique(op_name_codes, return_inverse=True)
@@ -494,92 +563,7 @@ def _ingest_shard(
         distinct["demangled_name"].gather(name_rows),
         distinct["canonical_name"].gather(name_rows),
         distinct["op_family"].gather(name_rows),
-    )
-
-    # An op belongs to the step whose host code launched it; ops without a
-    # known launch use their own start.
-    launch_ns = intervals.launch_or_start(op_launch_ns, starts_ns)
-
-    if len(columns["step_id"]):
-        annotated = list(
-            zip(
-                columns["step_id"].tolist(),
-                columns["step_start"].tolist(),
-                columns["step_end"].tolist(),
-                strict=True,
-            )
-        )
-        step_spans = sorted(
-            set(annotated), key=lambda span: (span[1], span[0], span[2])
-        )
-    else:
-        warnings.warn(
-            f"{source}: no jax.profiler.StepTraceAnnotation step markers; "
-            "each host-side execution of the busiest jitted module is "
-            "treated as a step (mark steps with "
-            "StepTraceAnnotation(name, step_num=i) for exact boundaries).",
-            RuntimeWarning,
-            stacklevel=3,
-        )
-        step_spans = _infer_module_steps(
-            names,
-            op_hlo_module,
-            op_hlo_op,
-            durations_ns,
-            columns["exec_module"],
-            columns["exec_start"],
-            columns["exec_end"],
-        )
-
-    step_columns: dict[str, Any]
-    if step_spans:
-        step_of_op, step_columns = _assign_steps(launch_ns, step_spans)
-    else:
-        step_of_op = np.zeros(row_count, dtype=np.int32)
-        first_start_ns, last_end_ns = int(starts_ns.min()), int(ends_ns.max())
-        step_columns = {
-            "step": [0],
-            "start_ns": [first_start_ns],
-            "end_ns": [last_end_ns],
-            "duration_ns": [last_end_ns - first_start_ns],
-        }
-    steps = table_schemas.conform(
-        pl.DataFrame(step_columns).with_columns(pl.lit(rank).alias("rank")),
-        table_schemas.STEPS,
-    )
-    kernels = kernels.with_columns(
-        pl.Series("step", step_of_op, dtype=pl.Int32)
-    )
-
-    # Like the kernels, only the API calls made inside a step count in runtime.
-    rcall_starts_ns = columns["rcall_start"]
-    if len(rcall_starts_ns):
-        is_in_step = _is_in_any_span(rcall_starts_ns, step_spans)
-        in_step_codes = columns["rcall_name"][is_in_step]
-        if len(in_step_codes):
-            in_step_durs = (
-                columns["rcall_end"][is_in_step] - rcall_starts_ns[is_in_step]
-            )
-            uniq_codes, first_pos, inv = np.unique(
-                in_step_codes, return_index=True, return_inverse=True
-            )
-            dur_sums = np.bincount(inv, weights=in_step_durs).astype(np.int64)
-            call_counts = np.bincount(inv).astype(np.int64)
-            for idx in np.argsort(first_pos).tolist():
-                api_name = names[int(uniq_codes[idx])]
-                totals = runtime_by_name.setdefault(api_name, [0, 0])
-                totals[0] += int(dur_sums[idx])
-                totals[1] += int(call_counts[idx])
-
-    calls = runtime_calls.runtime_calls_frame(
-        names,
-        columns["rcall_name"],
-        columns["rcall_start"],
-        columns["rcall_end"],
-        columns["rcall_thread"],
-        columns["rcall_correlation"],
-        rank,
-        steps,
+        pl.Series("step", step_of_op, dtype=pl.Int32),
     )
 
     if step_spans:

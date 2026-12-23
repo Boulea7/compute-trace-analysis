@@ -210,6 +210,33 @@ def test_kernel_is_attributed_to_the_step_that_launched_it(
     assert kernels.sort("start_ns")["step"].to_list() == [0, 1, 2]
 
 
+def test_kernel_and_its_launch_call_share_a_nested_step(
+    tmp_path: pathlib.Path,
+) -> None:
+    trace_path = _rank_trace(tmp_path / "x.json", t0_us=1_000.0, rank=0)
+    trace = json.loads(trace_path.read_text())
+    trace["traceEvents"].append(
+        {
+            "ph": "X",
+            "cat": "user_annotation",
+            "name": "ProfilerStep#9",
+            "ts": 500.0,
+            "dur": 5000.0,
+            "pid": 1,
+            "tid": 1,
+        }
+    )
+    launch, kernel = (
+        {**event, "ts": 1_800.0, "args": {**event["args"], "correlation": 9}}
+        for event in trace["traceEvents"][1:3]
+    )
+    trace["traceEvents"] += [launch, kernel]
+    trace_path.write_text(json.dumps(trace))
+    tables = _ingest([trace_path], tmp_path / "o")
+    assert tables["kernels"]["step"].to_list() == [0, 9, 1, 2]
+    assert tables["runtime_calls"]["step"].to_list() == [0, 9, 1, 2]
+
+
 @pytest.mark.parametrize(
     ("limit", "busy_us", "window_us"), [(1, 100, 1350), (None, 300, 5350)]
 )

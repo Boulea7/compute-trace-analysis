@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- A Kineto trace without GPU work counted its CUDA API calls in `runtime` but left `runtime_calls` empty. The calls are now listed there with their steps (#24).
+
+- A JAX host trace without device ops lost its `StepTraceAnnotation` steps and its API call totals, and all its calls had step -1 in `runtime_calls`. Its steps and runtime totals are now written, and its calls are matched to its steps (#24).
+
+- A Kineto kernel launched after a nested `ProfilerStep` range had ended got step -1, although the outer range was still open. It now belongs to the innermost range that is still open (#24).
+
+- The JAX adapter deleted device ops that were launched in an outer step after an inner one had ended, or in a step that another host thread's step overlapped. They were missing from `kernels` and `network_ops`, so kernel and communication times came out too low. These ops are now kept and belong to the innermost step that is still open (#24).
+
+- When steps nest or overlap, a host call made after an inner step had ended got step -1 in `runtime_calls`, although the outer step was still open. MPI and UCX calls in `network_ops` had the same problem. Only the latest step to start was checked. Each call now gets the innermost step that is still open. The jax adapter's version is now 2.2, kineto's 2.11 and nsys's 2.10, so traces are ingested again once (#24).
+
 - TensorRT layer precisions were read from `ParameterType`, which is the layer's kind, so most layers were listed as `CONVOLUTION`, `CONSTANT` or `REFORMAT` and `low_precision_layer_pct` came out too low: 17.8% for a ResNet-50 that runs fully in FP16. The precision now comes from the data type of the layer's first input or, if it has none, its first output. The trtexec engine adapter's version is now 1.2, so layer info is ingested again once (#103).
 - TensorRT layer profiles reported the total `timeMs` across all runs as the average when `averageMs` was missing. The fallback now divides the total by the file's run count, or leaves the average unset if the count is missing or invalid. Profiles with more than 100 initial unknown averages ingest correctly. The layer-fusion report excludes trials with any unknown average from total layer time and per-layer timing, and shows per-layer details only when each group has complete trial timings. The trtexec profile adapter's version is now 1.3 to refresh cached tables (#102).
 - An Nsight Systems trace without step markers is treated as one step, step 0, but its kernels and NCCL calls were left outside every step, so step-based plots had no position for them. They are now in step 0, as in Kineto and JAX traces (#26).

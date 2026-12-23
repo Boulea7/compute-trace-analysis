@@ -23,11 +23,12 @@ from cta.adapters.kineto import _parser
 from cta.analysis import alignment
 from cta.analysis import intervals
 from cta.analysis import network
+from cta.analysis import step_slicing
 
 _XPROF_HEAD_RE = re.compile(r'\{\s*"displayTimeUnit"\s*:\s*"ns"')
 
 
-@plugins.register_adapter("kineto", version="2.10")
+@plugins.register_adapter("kineto", version="2.11")
 class KinetoAdapter:
     """Reads PyTorch Profiler (Kineto) Chrome traces, one file per rank.
 
@@ -37,7 +38,7 @@ class KinetoAdapter:
     """
 
     format_name = "kineto"
-    version = "2.10"
+    version = "2.11"
 
     def detect(self, path: pathlib.Path) -> bool:
         """Returns whether a file looks like a Kineto Chrome trace.
@@ -171,6 +172,22 @@ def _marked_steps(columns: dict[str, Any], rank: int) -> pl.DataFrame:
     )
 
 
+def _runtime_calls(
+    columns: dict[str, Any], rank: int, steps: pl.DataFrame
+) -> pl.DataFrame:
+    """Builds the runtime-call table of one rank."""
+    return runtime_calls.runtime_calls_frame(
+        columns["names"],
+        columns["rcall_name"],
+        columns["rcall_start"],
+        columns["rcall_end"],
+        columns["rcall_thread"],
+        columns["rcall_correlation"],
+        rank,
+        steps,
+    )
+
+
 def _ingest_shard(
     columns: dict[str, Any], rank: int, runtime_totals: dict[str, list[int]]
 ) -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame, pl.DataFrame]:
@@ -201,12 +218,13 @@ def _ingest_shard(
         totals[1] += calls
 
     if not len(columns["gpu_name"]):
-        # A CPU-only trace still has its ProfilerStep markers.
+        # A trace without GPU work still has its steps and runtime calls.
+        steps = _marked_steps(columns, rank)
         return (
             pl.DataFrame(schema=table_schemas.KERNELS),
-            _marked_steps(columns, rank),
+            steps,
             pl.DataFrame(schema=table_schemas.NETWORK_OPS),
-            pl.DataFrame(schema=table_schemas.RUNTIME_CALLS),
+            _runtime_calls(columns, rank, steps),
         )
 
     # Sort by GPU start time; the launch arrays are permuted alongside so
@@ -297,16 +315,7 @@ def _ingest_shard(
     issue_ns = intervals.launch_or_start(launch_ns, gpu_start_ns)
     if len(columns["step_id"]):
         steps = _marked_steps(columns, rank)
-        step_ids = steps["step"].to_numpy()
-        step_start_ns = steps["start_ns"].to_numpy()
-        step_end_ns = steps["end_ns"].to_numpy()
-        # Latest step starting at or before each issue time (-1 if none).
-        step_pos = np.searchsorted(step_start_ns, issue_ns, side="right") - 1
-        safe_pos = np.maximum(0, step_pos)
-        is_in_step = (step_pos >= 0) & (issue_ns <= step_end_ns[safe_pos])
-        kernel_steps = np.where(is_in_step, step_ids[safe_pos], -1).astype(
-            np.int32
-        )
+        kernel_steps = step_slicing.step_of(issue_ns, steps)
     else:
         # No ProfilerStep markers: the whole trace is step 0.
         kernel_steps = np.zeros(row_count, dtype=np.int32)
@@ -317,17 +326,12 @@ def _ingest_shard(
         kernels.with_columns(pl.Series("step", kernel_steps, dtype=pl.Int32)),
         table_schemas.KERNELS,
     )
-    calls = runtime_calls.runtime_calls_frame(
-        names,
-        columns["rcall_name"],
-        columns["rcall_start"],
-        columns["rcall_end"],
-        columns["rcall_thread"],
-        columns["rcall_correlation"],
-        rank,
+    return (
+        kernels,
         steps,
+        _network_ops(columns, kernels, order),
+        _runtime_calls(columns, rank, steps),
     )
-    return kernels, steps, _network_ops(columns, kernels, order), calls
 
 
 def _network_ops(
