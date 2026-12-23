@@ -324,7 +324,9 @@ class TrtLayerProfileAdapter:
 
         if layer_rows:
             layers = (
-                alignment.enrich_ops_df(pl.DataFrame(layer_rows), "name")
+                alignment.enrich_ops_df(
+                    pl.DataFrame(layer_rows, infer_schema_length=None), "name"
+                )
                 .select(
                     "name",
                     "op_family",

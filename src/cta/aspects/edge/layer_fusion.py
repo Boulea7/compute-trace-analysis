@@ -43,8 +43,9 @@ class LayerFusionAspect(plugins.Aspect):
 
         Layer counts and fusion come from the engine layer info when present,
         else from the layer profile; precision needs the engine layer info.
-        Total layer time needs all averages within a trial. A layer whose
-        timing is unknown in a group is omitted from the timing comparison.
+        Trials with any unknown layer average are excluded from total layer
+        time and per-layer timing. Every group must have a complete timing
+        trial to produce a per-layer comparison.
 
         Args:
             groups: Trial groups to compare, baseline first.
@@ -54,8 +55,8 @@ class LayerFusionAspect(plugins.Aspect):
                 used.
 
         Returns:
-            Summary metrics plus ``by_layer`` and ``by_precision`` detail
-            tables when any group has the data for them.
+            Summary metrics, ``by_layer`` when every group has complete trial
+            timings, and ``by_precision`` when any group has precision data.
         """
         labels = [group.label for group in groups]
         trials: list[dict[str, list[float]]] = []
@@ -94,11 +95,13 @@ class LayerFusionAspect(plugins.Aspect):
                     else pl.DataFrame()
                 )
 
-                if profile_layers.height:
-                    if not profile_layers["avg_ms"].null_count():
-                        metric_values["total_layer_ms"].append(
-                            float(profile_layers["avg_ms"].to_numpy().sum())
-                        )
+                if (
+                    profile_layers.height
+                    and not profile_layers["avg_ms"].null_count()
+                ):
+                    metric_values["total_layer_ms"].append(
+                        float(profile_layers["avg_ms"].to_numpy().sum())
+                    )
                     trial_layers.append(profile_layers.select("name", "avg_ms"))
                 base_layers = (
                     engine_layers if engine_layers.height else profile_layers
@@ -155,21 +158,7 @@ class LayerFusionAspect(plugins.Aspect):
             alpha=config.alpha,
         )
         details: dict[str, pl.DataFrame] = {}
-        unknown_layers = {
-            name
-            for totals in layer_totals
-            for name in totals.filter(pl.col("avg_ms").is_null())[
-                "name"
-            ].to_list()
-        }
-        if unknown_layers:
-            layer_totals = [
-                totals.filter(~pl.col("name").is_in(unknown_layers))
-                if totals.height
-                else totals
-                for totals in layer_totals
-            ]
-        if any(totals.height for totals in layer_totals):
+        if all(totals.height for totals in layer_totals):
             details["by_layer"] = stats.compare_entity_tables(
                 labels, layer_totals, key_column="name", value_column="avg_ms"
             )
