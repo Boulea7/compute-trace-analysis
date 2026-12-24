@@ -43,6 +43,9 @@ from tests._fixtures import trtexec as trtexec_fixture
 REAL_CPU_DIR = (
     pathlib.Path(__file__).resolve().parents[2] / "data_real" / "i" / "cprofile"
 )
+REAL_TRTEXEC_DIR = (
+    pathlib.Path(__file__).resolve().parents[2] / "data_real" / "k" / "trtexec"
+)
 
 _SAMPLE_PERF_SCRIPT = (
     "# captured on : Linux\n"
@@ -367,6 +370,55 @@ def test_trtexec_ignores_exports_older_than_the_run(
     assert (table in tables) is rewritten
     warned = [f"did not write {flag}=" in str(w.message) for w in recwarn]
     assert any(warned) is not rewritten
+
+
+def _replay_trtexec(path: pathlib.Path, capture: str, *exports: str) -> str:
+    source = REAL_TRTEXEC_DIR / capture
+    if not source.is_dir():
+        pytest.skip(
+            "real captures not fetched (python scripts/fetch_real_traces.py k)"
+        )
+    names = {
+        "--exportTimes": "times.json",
+        "--exportProfile": "profile.json",
+        "--exportLayerInfo": "layer_info.json",
+    }
+    cases = "\n".join(
+        f"{flag}=*) cp '{source / names[flag]}' \"${{arg#*=}}\" ;;"
+        for flag in exports
+    )
+    path.write_text(
+        f'#!/bin/sh\nfor arg in "$@"; do case "$arg" in\n{cases}\nesac; done\n',
+        encoding="utf-8",
+    )
+    path.chmod(0o755)
+    return str(path)
+
+
+@pytest.mark.filterwarnings("ignore:trtexec")
+def test_real_trtexec_runs_sharing_an_export_path_stay_apart(
+    tmp_path: pathlib.Path,
+) -> None:
+    layers = ("--exportProfile", "--exportLayerInfo")
+    exe = tmp_path / "trtexec"
+    rows: list[int | None] = []
+    for idx, (capture, exports) in enumerate(
+        [
+            ("resnet50_fp32", ("--exportTimes", *layers)),
+            ("resnet50_fp16", layers),
+            ("resnet50_fp16", ("--exportTimes", *layers)),
+        ]
+    ):
+        trtexec = _replay_trtexec(exe, capture, *exports)
+        result = cta.profile_command(
+            "tensorrt",
+            [trtexec, "--onnx=model.onnx", "--exportTimes=times.json"],
+            out_dir=tmp_path / f"bundle{idx}",
+            cwd=tmp_path,
+        )
+        steps = result.tables.get("steps")
+        rows.append(pl.read_parquet(steps).height if steps else None)
+    assert rows == [1563, None, 4887]
 
 
 def test_trtexec_reads_relative_exports_from_the_commands_directory(
