@@ -583,6 +583,59 @@ def test_cli_plot_kinds_and_static_rendering(
         assert res.exit_code == 0, res.output
 
 
+@pytest.mark.parametrize("fmt", ["xml", "gif", ""])
+def test_plot_rejects_other_formats_before_reading_the_trace(
+    tmp_path: pathlib.Path, fmt: str
+) -> None:
+    trace = tmp_path / "ncu.csv"
+    ncu.write_csv(trace, sm_pct=34.0, dram_pct=85.0)
+    cache_dir = tmp_path / "cache"
+    plot_dir = tmp_path / "plots"
+    result = cli_runner.invoke(
+        cli_app.app,
+        [
+            "plot",
+            str(trace),
+            "--format",
+            fmt,
+            "--out-dir",
+            str(plot_dir),
+            "--cache-dir",
+            str(cache_dir),
+        ],
+    )
+    plain_output = re.sub(r"\x1b\[[0-9;]*m", "", result.output)
+    assert result.exit_code == 2, result.output
+    assert "Unknown --format" in plain_output
+    assert not cache_dir.exists()
+    assert not plot_dir.exists()
+
+
+@pytest.mark.parametrize("fmt", ["PDF", ".pdf"])
+def test_plot_format_ignores_case_and_leading_dot(
+    tmp_path: pathlib.Path, fmt: str
+) -> None:
+    trace = tmp_path / "ncu.csv"
+    ncu.write_csv(trace, sm_pct=34.0, dram_pct=85.0)
+    result = cli_runner.invoke(
+        cli_app.app,
+        [
+            "plot",
+            str(trace),
+            "--kind",
+            "roofline",
+            "--format",
+            fmt,
+            "--out-dir",
+            str(tmp_path / "plots"),
+            "--cache-dir",
+            str(tmp_path / "cache"),
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert (tmp_path / "plots" / "roofline.pdf").is_file()
+
+
 @pytest.mark.parametrize("out_dir", ["plots[/v1]", "plots[red]x"])
 def test_plot_all_prints_bracketed_paths_literally(
     tmp_path: pathlib.Path,
