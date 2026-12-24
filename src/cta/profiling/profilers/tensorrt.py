@@ -180,7 +180,8 @@ class TensorRTProfiler:
         for flag in _EXPORT_FLAGS:
             val = _extract_flag_value(existing, flag)
             if val:
-                user_exports[flag] = str(pathlib.Path(val).resolve())
+                path = pathlib.Path(ctx.cwd or ".") / val
+                user_exports[flag] = str(path.resolve())
         if user_exports:
             ctx.tables_dir.mkdir(parents=True, exist_ok=True)
             (ctx.tables_dir / _EXPORT_PATHS_FILE).write_bytes(

@@ -333,6 +333,24 @@ def test_trtexec_warns_when_requested_timings_are_missing(
     assert ("steps" in tables) is has_timing
 
 
+def test_trtexec_reads_relative_exports_from_the_commands_directory(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_dir = tmp_path / "run"
+    cta_dir = tmp_path / "cta"
+    cta_dir.mkdir()
+    monkeypatch.chdir(cta_dir)
+    trtexec_fixture.write_timing(cta_dir / "times.json", queries=5)
+    ctx = _ctx(tmp_path, options={"separate_profile_run": False})
+    ctx.cwd = run_dir
+    profiler = tensorrt_prof.TensorRTProfiler()
+    profiler.build_command(["trtexec", "--exportTimes=times.json"], ctx)
+    trtexec_fixture.write_timing(run_dir / "times.json", queries=7)
+    steps = profiler.convert(ctx)["steps"]
+    assert isinstance(steps, pathlib.Path)
+    assert pl.read_parquet(steps).height == 7
+
+
 def test_nsys_ncu_trtexec_command_and_conversion(
     tmp_path: pathlib.Path,
 ) -> None:
