@@ -494,6 +494,32 @@ def _rank_processes(columns: dict[str, Any]) -> list[tuple[int, list[int]]]:
     return sorted(devices.items(), key=lambda item: (item[1][0], item[0]))
 
 
+def _first_ranks(places: list[int], sizes: list[int]) -> list[int]:
+    """Returns the rank that each report's own numbering starts from.
+
+    A report's ranks follow those of the reports before it. A place without a
+    report counts as many ranks as the largest one, so reports of one rank
+    each keep their place as their rank.
+
+    Args:
+        places: Each report's number among the reports, from its file name or
+            its position; equal numbers get the same ranks.
+        sizes: The number of ranks in each report.
+
+    Returns:
+        The first rank of each report.
+    """
+    largest = max(sizes, default=1)
+    size_at: dict[int, int] = {}
+    for place, size in zip(places, sizes, strict=True):
+        size_at[place] = max(size, size_at.get(place, 1))
+    return [
+        place * largest
+        - sum(largest - size for at, size in size_at.items() if at < place)
+        for place in places
+    ]
+
+
 def _of_process(
     columns: dict[str, Any], process: int, devices: list[int]
 ) -> dict[str, Any]:
@@ -517,21 +543,21 @@ def _of_process(
     }
 
 
-def _ingest_report(db_path: pathlib.Path, rank: int) -> dict[str, pl.DataFrame]:
-    """Reads the tables of one SQLite export.
+def _ingest_report(
+    db_path: pathlib.Path,
+) -> tuple[dict[str, pl.DataFrame], int]:
+    """Reads the tables of one SQLite export, with its ranks counted from 0.
 
     A RuntimeWarning is issued when a report with GPU activities has no NVTX
     step markers; its whole trace then becomes step 0.
 
     Args:
         db_path: The SQLite export, opened read-only.
-        rank: The rank written to the kernels, steps and gpu_metrics rows. A
-            report of several rank processes numbers them
-            ``rank * processes + index`` (see ``_rank_processes``).
 
     Returns:
         The ``kernels``, ``steps``, ``runtime``, ``osrt``, ``gpu_metrics``,
-        ``network_ops`` and ``runtime_calls`` frames, by table name.
+        ``network_ops`` and ``runtime_calls`` frames, by table name, and the
+        number of ranks in the report (see ``_rank_processes``).
     """
     columns = _parser.read_nsys(str(db_path))
     with contextlib.closing(_parser.open_read_only(str(db_path))) as conn:
@@ -542,7 +568,7 @@ def _ingest_report(db_path: pathlib.Path, rank: int) -> dict[str, pl.DataFrame]:
             _table_gpu_metrics(columns)
             if columns["has_metrics"]
             else _text_gpu_metrics(conn, tables)
-        ).with_columns(pl.lit(rank, dtype=pl.Int32).alias("rank"))
+        )
 
     ranks = _rank_processes(columns)
     parts = [
@@ -550,23 +576,24 @@ def _ingest_report(db_path: pathlib.Path, rank: int) -> dict[str, pl.DataFrame]:
             db_path,
             tables,
             _of_process(columns, process, devices),
-            rank * len(ranks) + index,
+            index,
             process,
         )
         for index, (process, devices) in enumerate(ranks)
-    ] or [_ingest_process(db_path, tables, columns, rank, None)]
+    ] or [_ingest_process(db_path, tables, columns, 0, None)]
     per_process = {
         key: parts[0][key]
         if len(parts) == 1
         else pl.concat([part[key] for part in parts], how="vertical_relaxed")
         for key in parts[0]
     }
-    return {
+    frames = {
         **per_process,
         "runtime": runtime,
         "osrt": osrt,
         "gpu_metrics": gpu_metrics,
     }
+    return frames, len(parts)
 
 
 def _ingest_process(
@@ -703,9 +730,10 @@ class NsysAdapter:
     def ingest(
         self, artifact: models.TraceArtifact, out_dir: pathlib.Path
     ) -> dict[str, pathlib.Path]:
-        """Ingests every report of the artifact (one per rank).
+        """Ingests every report of the artifact (one or more ranks each).
 
-        Rows carry ``rank`` and ``device``. Kernels and steps are sorted by
+        Rows carry ``rank`` and ``device``. A report's ranks follow those of
+        the reports before it. Kernels and steps are sorted by
         rank and start time; runtime and OS runtime summaries are summed by
         name over all reports.
 
@@ -720,12 +748,26 @@ class NsysAdapter:
         Raises:
             RuntimeError: A report has neither ``nsys`` nor an SQLite export.
         """
-        per_report: list[dict[str, pl.DataFrame]] = []
         positions = common.fallback_positions(artifact.paths)
-        for path in sorted(artifact.paths):
-            db_path = _resolve_sqlite(path, out_dir)
-            rank = common.infer_rank(path, positions[path])
-            per_report.append(_ingest_report(db_path, rank))
+        paths = sorted(artifact.paths)
+        reports = [
+            _ingest_report(_resolve_sqlite(path, out_dir)) for path in paths
+        ]
+        first_ranks = _first_ranks(
+            [common.infer_rank(path, positions[path]) for path in paths],
+            [size for _, size in reports],
+        )
+        per_report = [
+            {
+                key: frame.with_columns(pl.col("rank") + first_rank)
+                if "rank" in frame.columns
+                else frame
+                for key, frame in frames.items()
+            }
+            for (frames, _), first_rank in zip(
+                reports, first_ranks, strict=True
+            )
+        ]
 
         def concat_reports(key: str, schema: pl.Schema) -> pl.DataFrame:
             """Concatenates one table over all reports (empty ones skipped)."""

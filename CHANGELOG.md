@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Nsight Systems reports with different numbers of processes could give the same rank twice: a report of two processes and one of a single process gave ranks 0, 1 and 1. A report's ranks now follow those of the reports before it. GPU metrics got the number of their report as their rank, so the metrics of a second two-process report were matched to rank 1 of the first. They now get a rank of their own report (#26).
+
 - An Nsight Systems export crashed if it had no `StringIds` table or if an MPI or UCX call in it had no name, and a call that never ended got null times. Without an `MPI_COMMUNICATORS` table, all MPI calls were dropped. They are now read without that table. Their group size is then unknown, so an allreduce counts as its buffer times the number of ranks, which is what nsys records. Calls without a name or an end are left out, and a call without a communicator has an empty group instead of a null one (#26).
 
 - MPI captures from nsys versions that name a communicator only by its handle failed with `no such column: commUid`. NVIDIA documents that layout for 2024.1 and 2025.5. These captures are now read, with group sizes but no group names, because a handle differs between ranks. The nsys adapter's version is now 2.11, so traces are ingested again once (#26).
