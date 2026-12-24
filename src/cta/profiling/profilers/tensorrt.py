@@ -80,9 +80,8 @@ class TensorRTProfiler:
 
     Injects ``--exportTimes``, ``--exportProfile``, ``--exportLayerInfo``,
     ``--profilingVerbosity=detailed`` (required so engine layer info carries
-    layer types, precisions and tactics), and ``--separateProfileRun`` (so
-    per-layer CUDA synchronizations do not skew end-to-end latency timings)
-    when trtexec requires it.
+    layer types, precisions and tactics), and ``--separateProfileRun`` to
+    preserve timing exports on older TensorRT versions.
 
     Options (``--opt key=value``):
         times: Inject ``--exportTimes`` (default ``True``).
@@ -92,7 +91,7 @@ class TensorRTProfiler:
             ``layer_info`` is enabled (default ``"detailed"``).
         separate_profile_run: Inject ``--separateProfileRun`` when both
             ``times`` and ``profile`` are enabled, unless trtexec's help
-            deprecates or no longer lists it (default ``True``).
+            confirms it is deprecated or absent (default ``True``).
         executable: Explicit path to the ``trtexec`` binary (used when
             ``command`` passes only flags rather than starting with
             ``trtexec``).
