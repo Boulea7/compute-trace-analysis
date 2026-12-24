@@ -36,6 +36,8 @@
 
 - When steps nest or overlap, a host call made after an inner step had ended got step -1 in `runtime_calls`, although the outer step was still open. MPI and UCX calls in `network_ops` had the same problem. Only the latest step to start was checked. Each call now gets the innermost step that is still open. The jax adapter's version is now 2.2, kineto's 2.11 and nsys's 2.10, so traces are ingested again once (#24).
 
+- When `cta profile tensorrt` was given its own `--exportTimes`, `--exportProfile` or `--exportLayerInfo` path and `trtexec` did not write that file, a file left there by an earlier run was imported as the new result. CTA now ignores a file that has not changed since before the run, and warns (#133).
+
 - `cta.profile_command("tensorrt", ..., cwd=...)` looked for a relative `--exportTimes`, `--exportProfile` or `--exportLayerInfo` path in the caller's directory, although `trtexec` writes it in `cwd`. The export was lost, or a file of the same name in the caller's directory was read instead. The path now starts from `cwd` (#133).
 
 - `cta profile tensorrt` reported success without a word when `trtexec` exported no timings, and the bundle had no steps or kernels. TensorRT 10 and older do this when they capture the layer profile without `--separateProfileRun`, as with `--opt separate_profile_run=false`. CTA now warns and names the flag. The layer tables are still written (#131).

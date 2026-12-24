@@ -6,6 +6,7 @@ from collections.abc import Iterator, Sequence
 import contextlib
 import datetime
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -333,6 +334,41 @@ def test_trtexec_warns_when_requested_timings_are_missing(
     assert ("steps" in tables) is has_timing
 
 
+@pytest.mark.parametrize("rewritten", [False, True])
+@pytest.mark.parametrize(
+    ("flag", "name", "table"),
+    [
+        ("--exportTimes", "times.json", "steps"),
+        ("--exportProfile", "profile.json", "trt_profile"),
+        ("--exportLayerInfo", "layer_info.json", "trt_engine"),
+    ],
+)
+def test_trtexec_ignores_exports_older_than_the_run(
+    tmp_path: pathlib.Path,
+    recwarn: pytest.WarningsRecorder,
+    flag: str,
+    name: str,
+    table: str,
+    rewritten: bool,
+) -> None:
+    ctx = _ctx(tmp_path, options={"separate_profile_run": False})
+    trtexec_fixture.write_timing(ctx.raw_dir / "times.json")
+    trtexec_fixture.write_layers(
+        ctx.raw_dir / "profile.json", ctx.raw_dir / "layer_info.json"
+    )
+    user_path = tmp_path / "user.json"
+    (ctx.raw_dir / name).rename(user_path)
+    os.utime(user_path, (1, 1))
+    profiler = tensorrt_prof.TensorRTProfiler()
+    profiler.build_command(["trtexec", f"{flag}={user_path}"], ctx)
+    if rewritten:
+        os.utime(user_path)
+    tables = profiler.convert(ctx)
+    assert (table in tables) is rewritten
+    warned = [f"did not write {flag}=" in str(w.message) for w in recwarn]
+    assert any(warned) is not rewritten
+
+
 def test_trtexec_reads_relative_exports_from_the_commands_directory(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -456,7 +492,6 @@ def test_nsys_ncu_trtexec_command_and_conversion(
     # User-supplied --export* paths outside raw_dir are converted and kept.
     custom_dir = tmp_path / "trt_custom_exports"
     custom_times = custom_dir / "user_times.json"
-    trtexec_fixture.write_timing(custom_times)
     trt_ctx3 = _ctx(
         tmp_path / "trt_user_path",
         options={
@@ -472,6 +507,7 @@ def test_nsys_ncu_trtexec_command_and_conversion(
     assert sum(arg.startswith("--exportTimes") for arg in trt_cmd3) == 1
     assert "--separateProfileRun" not in trt_cmd3
     assert not any(arg.startswith("--profilingVerbosity") for arg in trt_cmd3)
+    trtexec_fixture.write_timing(custom_times)
     user_tables = trt_p.convert(trt_ctx3)
     assert {"steps", "kernels"} <= set(user_tables)
     assert (trt_ctx3.raw_dir / "user_times.json").exists()
