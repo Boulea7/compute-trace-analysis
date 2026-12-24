@@ -308,12 +308,10 @@ class ProfileSession:
                 sidecar_tables = self._sidecar.convert(  # type: ignore[attr-defined]
                     self._sidecar_ctx, self._sidecar_state
                 )
-            merged = base.tag_rank(
-                _merge_tables(
-                    primary_tables,
-                    self._primary_ctx.recorder.to_tables(),
-                    sidecar_tables,
-                )
+            merged = _merge_tables(
+                base.tag_rank(primary_tables),
+                base.tag_rank(self._primary_ctx.recorder.to_tables()),
+                base.tag_rank(sidecar_tables),
             )
             primary_name = _profiler_name(self._primary)
             sidecar_name = (
@@ -619,12 +617,10 @@ def profile_command(
             sidecar_tables: Mapping[str, base.TableOutput] = {}
             if sidecar_obj is not None and sidecar_ctx is not None:
                 sidecar_tables = sidecar_obj.convert(sidecar_ctx, sidecar_state)  # type: ignore[attr-defined]
-            merged = base.tag_rank(
-                _merge_tables(
-                    primary_tables,
-                    primary_ctx.recorder.to_tables(),
-                    sidecar_tables,
-                )
+            merged = _merge_tables(
+                base.tag_rank(primary_tables),
+                base.tag_rank(primary_ctx.recorder.to_tables()),
+                base.tag_rank(sidecar_tables),
             )
             sidecar_name = (
                 _profiler_name(sidecar_obj) if sidecar_obj is not None else None
