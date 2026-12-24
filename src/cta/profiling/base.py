@@ -126,6 +126,8 @@ class ProfilerContext:
             emitting CTA tables without hand-crafting Polars schemas.
         keep_raw: Whether raw captured files will be preserved in ``raw/``.
         label: Display label of the resulting run bundle.
+        env: Environment for the profiled subprocess, or None to inherit.
+        cwd: Working directory for the profiled subprocess, or None to inherit.
     """
 
     raw_dir: pathlib.Path
@@ -135,6 +137,8 @@ class ProfilerContext:
     recorder: recorder_mod.TraceRecorder
     keep_raw: bool = False
     label: str = ""
+    env: Mapping[str, str] | None = None
+    cwd: str | pathlib.Path | None = None
 
 
 @dataclasses.dataclass(slots=True)
