@@ -15,7 +15,7 @@ import pathlib
 import shutil
 import sqlite3
 import subprocess
-from typing import Any
+from typing import Any, NamedTuple
 import warnings
 
 import numpy as np
@@ -430,20 +430,49 @@ def _gpu_events_frame(
     )
 
 
-def _table_gpu_metrics(columns: dict[str, Any]) -> pl.DataFrame:
-    """Builds the GPU metric samples extracted by the SQLite parser."""
+class _Rank(NamedTuple):
+    """One rank of a report.
+
+    Attributes:
+        process: Its process id, or None if the whole report is one rank.
+        devices: The CUDA devices whose activities are this process's when
+            they name no process.
+        gpus: The ids of its GPUs, or none if the export does not say.
+    """
+
+    process: int | None
+    devices: list[int]
+    gpus: list[int]
+
+
+def _table_gpu_metrics(
+    columns: dict[str, Any], ranks: list[_Rank]
+) -> pl.DataFrame:
+    """Builds the GPU metric samples extracted by the SQLite parser.
+
+    A sample belongs to the rank that drives its GPU, and the samples of a
+    GPU that no rank drives are left out. If the export does not say which
+    GPU a sample or a rank has, the sample goes to the report's first rank.
+    """
     names: list[str] = columns["metric_names"]
-    return pl.DataFrame(
+    is_known = any(rank.gpus for rank in ranks)
+    # Indexed by GPU id, which is one byte; -1 (unknown) is the last entry.
+    rank_of_gpu = np.full(257, -1 if is_known else 0, dtype=np.int32)
+    rank_of_gpu[-1] = 0
+    for index, rank in enumerate(ranks):
+        rank_of_gpu[rank.gpus] = index
+    samples = pl.DataFrame(
         {
             "metric_name": pl.Series(names, dtype=pl.String).gather(
                 columns["metric_name"]
             ),
             "timestamp_ns": columns["metric_timestamp"],
             "value": columns["metric_value"],
-            "rank": np.zeros(len(columns["metric_name"]), dtype=np.int32),
+            "rank": rank_of_gpu[columns["metric_gpu"]],
         },
         schema=table_schemas.GPU_METRICS,
     )
+    return samples.filter(pl.col("rank") >= 0)
 
 
 # Per-activity and per-call columns, by the thread column that owns them.
@@ -475,23 +504,41 @@ def _gpu_processes(columns: dict[str, Any]) -> np.ndarray:
     return np.where(owner >= 0, owner, launched)
 
 
-def _rank_processes(columns: dict[str, Any]) -> list[tuple[int, list[int]]]:
-    """Returns ``(process, devices)`` per rank of a multi-process report.
+def _ranks(columns: dict[str, Any]) -> list[_Rank]:
+    """Returns the ranks of a report, of which there is at least one.
 
     ``nsys profile -- torchrun`` puts every rank in one report, which holds no
     rank numbers. Processes that each drive their own GPUs are taken to be
-    ranks, numbered by their lowest device and then their process id. A single
-    process, or processes sharing a GPU, give an empty list: one rank.
+    ranks, numbered by their lowest CUDA device, then by that GPU's place in
+    the machine and then by their process id. A single process, or processes
+    sharing a GPU, are one rank.
     """
     process = _gpu_processes(columns)
     devices = {
         int(pid): sorted(set(columns["gpu_device"][process == pid].tolist()))
         for pid in np.unique(process[process >= 0])
     }
-    used = [device for owned in devices.values() for device in owned]
+    known: dict[tuple[int, int], tuple[int, int]] = columns["device_gpus"]
+    pairs = [(pid, device) for pid in devices for device in devices[pid]]
+    is_known = all(pair in known for pair in pairs)
+    # Without the GPUs, equal device numbers are taken to be the same GPU.
+    used = [known[pair][0] if is_known else pair[1] for pair in pairs]
     if len(devices) < 2 or len(used) != len(set(used)):
-        return []
-    return sorted(devices.items(), key=lambda item: (item[1][0], item[0]))
+        return [_Rank(None, [], sorted(set(used)) if is_known else [])]
+
+    def place(pid: int) -> tuple[int, int, int]:
+        """Returns the sort key of a process."""
+        first = devices[pid][0]
+        return first, known[pid, first][1] if is_known else first, pid
+
+    ranks: list[_Rank] = []
+    claimed: set[int] = set()
+    for pid in sorted(devices, key=place):
+        own = devices[pid]
+        gpus = [known[pid, device][0] for device in own] if is_known else []
+        ranks.append(_Rank(pid, [d for d in own if d not in claimed], gpus))
+        claimed.update(own)
+    return ranks
 
 
 def _first_ranks(places: list[int], sizes: list[int]) -> list[int]:
@@ -520,10 +567,11 @@ def _first_ranks(places: list[int], sizes: list[int]) -> list[int]:
     ]
 
 
-def _of_process(
-    columns: dict[str, Any], process: int, devices: list[int]
-) -> dict[str, Any]:
-    """Returns the columns of one process's activities, ranges and calls."""
+def _of_rank(columns: dict[str, Any], rank: _Rank) -> dict[str, Any]:
+    """Returns the columns of one rank's activities, ranges and calls."""
+    process, devices, _ = rank
+    if process is None:
+        return columns
     owner = _gpu_processes(columns)
     # An activity that names no process belongs to its device's.
     gpu = (owner == process) | (
@@ -557,30 +605,26 @@ def _ingest_report(
     Returns:
         The ``kernels``, ``steps``, ``runtime``, ``osrt``, ``gpu_metrics``,
         ``network_ops`` and ``runtime_calls`` frames, by table name, and the
-        number of ranks in the report (see ``_rank_processes``).
+        number of ranks in the report (see ``_ranks``).
     """
     columns = _parser.read_nsys(str(db_path))
+    ranks = _ranks(columns)
     with contextlib.closing(_parser.open_read_only(str(db_path))) as conn:
         tables = _list_tables(conn)
         runtime = _summary_frame(columns["runtime"], table_schemas.RUNTIME)
         osrt = _summary_frame(columns["osrt"], table_schemas.OSRT)
         gpu_metrics = (
-            _table_gpu_metrics(columns)
+            _table_gpu_metrics(columns, ranks)
             if columns["has_metrics"]
             else _text_gpu_metrics(conn, tables)
         )
 
-    ranks = _rank_processes(columns)
     parts = [
         _ingest_process(
-            db_path,
-            tables,
-            _of_process(columns, process, devices),
-            index,
-            process,
+            db_path, tables, _of_rank(columns, rank), index, rank.process
         )
-        for index, (process, devices) in enumerate(ranks)
-    ] or [_ingest_process(db_path, tables, columns, 0, None)]
+        for index, rank in enumerate(ranks)
+    ]
     per_process = {
         key: parts[0][key]
         if len(parts) == 1

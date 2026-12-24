@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Ranks that each see their GPU as device 0, because the launcher sets `CUDA_VISIBLE_DEVICES`, were merged into one rank when one Nsight Systems report held them all. They are now separate ranks, told apart by the GPU behind the device number (#26).
+
+- GPU metrics of an Nsight Systems report with several ranks all went to its first rank. Each rank now gets the samples of its own GPUs. Samples of a GPU that no profiled process used are left out: on a machine with one busy and one idle GPU, `sm_active_median_pct` came out as 0 (#26).
+
 - Nsight Systems reports with different numbers of processes could give the same rank twice: a report of two processes and one of a single process gave ranks 0, 1 and 1. A report's ranks now follow those of the reports before it. GPU metrics got the number of their report as their rank, so the metrics of a second two-process report were matched to rank 1 of the first. They now get a rank of their own report (#26).
 
 - An Nsight Systems export crashed if it had no `StringIds` table or if an MPI or UCX call in it had no name, and a call that never ended got null times. Without an `MPI_COMMUNICATORS` table, all MPI calls were dropped. They are now read without that table. Their group size is then unknown, so an allreduce counts as its buffer times the number of ranks, which is what nsys records. Calls without a name or an end are left out, and a call without a communicator has an empty group instead of a null one (#26).

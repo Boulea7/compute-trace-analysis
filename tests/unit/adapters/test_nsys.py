@@ -452,6 +452,64 @@ def test_ranks_of_several_reports_do_not_collide(
         assert tables[name].schema["rank"] == pl.Int32
 
 
+def test_ranks_that_each_see_their_gpu_as_device_zero(
+    tmp_path: pathlib.Path,
+) -> None:
+    report = tmp_path / "trace.sqlite"
+    _write_processes(
+        report, {700: [0], 800: [0]}, gpus={(700, 0): 1, (800, 0): 2}
+    )
+    tables = _ingest([report], tmp_path / "out")
+    kernels = tables["kernels"]
+    assert kernels.select("rank", "device").unique().sort("rank").rows() == [
+        (0, 0),
+        (1, 0),
+    ]
+    assert tables["steps"].group_by("rank").len()["len"].to_list() == [3, 3]
+    assert dict(tables["gpu_metrics"].select("rank", "value").iter_rows()) == {
+        0: 2.0,
+        1: 1.0,
+    }
+
+
+def test_processes_sharing_a_gpu_under_two_device_numbers_are_one_rank(
+    tmp_path: pathlib.Path,
+) -> None:
+    report = tmp_path / "trace.sqlite"
+    _write_processes(
+        report, {700: [0], 800: [1]}, gpus={(700, 0): 1, (800, 1): 1}
+    )
+    assert _ingest([report], tmp_path / "out")["kernels"][
+        "rank"
+    ].unique().to_list() == [0]
+
+
+def test_gpu_metrics_go_to_the_rank_that_drives_the_gpu(
+    tmp_path: pathlib.Path,
+) -> None:
+    paths = [tmp_path / "node0.sqlite", tmp_path / "node1.sqlite"]
+    for path in paths:
+        _write_processes(
+            path, {700: [0], 800: [1]}, gpus={(700, 0): 1, (800, 1): 0}
+        )
+    gpu_metrics = _ingest(paths, tmp_path / "out")["gpu_metrics"]
+    assert sorted(gpu_metrics.select("rank", "value").rows()) == [
+        (0, 1.0),
+        (1, 0.0),
+        (2, 1.0),
+        (3, 0.0),
+    ]
+
+
+def test_gpu_metrics_of_a_gpu_that_no_process_used_are_left_out(
+    tmp_path: pathlib.Path,
+) -> None:
+    report = tmp_path / "trace.sqlite"
+    _write_processes(report, {700: [1]}, gpus={(700, 0): 0, (700, 1): 3})
+    gpu_metrics = _ingest([report], tmp_path / "out")["gpu_metrics"]
+    assert gpu_metrics.select("rank", "value").rows() == [(0, 3.0)]
+
+
 def test_gpu_metrics_of_unknown_gpus_stay_with_their_report(
     tmp_path: pathlib.Path,
 ) -> None:
