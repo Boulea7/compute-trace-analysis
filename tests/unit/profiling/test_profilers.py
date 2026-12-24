@@ -299,6 +299,40 @@ def test_custom_hooks_and_sidecar_co_collection(
     assert "energy" in jtop_standalone.analyze(cache_dir=cache_dir).aspects
 
 
+@pytest.mark.parametrize(
+    ("times", "user_flags", "has_timing", "warned"),
+    [
+        (True, (), False, True),
+        (True, (), True, False),
+        (False, (), False, False),
+        (False, ("--exportTimes=user_times.json",), False, True),
+    ],
+)
+def test_trtexec_warns_when_requested_timings_are_missing(
+    tmp_path: pathlib.Path,
+    recwarn: pytest.WarningsRecorder,
+    times: bool,
+    user_flags: tuple[str, ...],
+    has_timing: bool,
+    warned: bool,
+) -> None:
+    ctx = _ctx(
+        tmp_path, options={"times": times, "separate_profile_run": False}
+    )
+    profiler = tensorrt_prof.TensorRTProfiler()
+    profiler.build_command(["trtexec", "--onnx=model.onnx", *user_flags], ctx)
+    trtexec_fixture.write_layers(
+        ctx.raw_dir / "profile.json", ctx.raw_dir / "layer_info.json"
+    )
+    if has_timing:
+        trtexec_fixture.write_timing(ctx.raw_dir / "times.json")
+    tables = profiler.convert(ctx)
+    messages = [str(item.message) for item in recwarn]
+    assert any("exported no timings" in text for text in messages) is warned
+    assert {"trt_profile", "trt_engine"} <= set(tables)
+    assert ("steps" in tables) is has_timing
+
+
 def test_nsys_ncu_trtexec_command_and_conversion(
     tmp_path: pathlib.Path,
 ) -> None:
