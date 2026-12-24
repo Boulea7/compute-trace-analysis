@@ -347,6 +347,80 @@ def test_host_ops_from_an_export() -> None:
     assert rows["ucx", "send"]["bytes"] == 1024
 
 
+def _host_ops(conn: sqlite3.Connection) -> pl.DataFrame:
+    """The MPI and UCX calls of an export, in start order."""
+    tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master")}
+    steps = pl.DataFrame({"step": [0], "start_ns": [0], "end_ns": [9000]})
+    ops = network_ops.host_network_ops(conn, tables, 0, steps)
+    assert ops.schema == table_schemas.NETWORK_OPS
+    return ops.sort("start_ns")
+
+
+def test_export_without_strings_gives_no_host_ops() -> None:
+    conn = _mpi_export()
+    conn.execute("DROP TABLE StringIds")
+    assert _host_ops(conn).is_empty()
+
+
+def test_mpi_calls_without_a_communicator_table_are_kept() -> None:
+    conn = _mpi_export()
+    conn.execute("DROP TABLE MPI_COMMUNICATORS")
+    mpi = _host_ops(conn).filter(pl.col("api") == "mpi")
+    assert mpi["op"].to_list() == ["allreduce", "send", "broadcast"]
+    assert mpi["group"].to_list() == ["7", "7", "7"]
+    assert mpi["group_size"].to_list() == [0, 0, 0]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "UPDATE StringIds SET value = NULL WHERE id IN (1, 4)",
+        'UPDATE {table} SET "end" = NULL WHERE textId IN (1, 4)',
+        'UPDATE {table} SET "end" = start WHERE textId IN (1, 4)',
+    ],
+)
+def test_host_calls_without_a_name_or_an_end_are_left_out(change: str) -> None:
+    conn = _mpi_export()
+    for table in ("MPI_COLLECTIVES_EVENTS", "UCP_SUBMIT_EVENTS"):
+        conn.execute(change.format(table=table))
+    assert _host_ops(conn)["op"].to_list() == ["send", "broadcast"]
+
+
+def test_export_whose_host_calls_have_no_names_gives_no_rows() -> None:
+    conn = _mpi_export()
+    conn.execute("UPDATE StringIds SET value = NULL")
+    assert _host_ops(conn).is_empty()
+
+
+def test_mpi_call_without_a_communicator_has_an_empty_group() -> None:
+    conn = _mpi_export()
+    conn.execute("UPDATE MPI_COLLECTIVES_EVENTS SET commUid = NULL")
+    allreduce = _host_ops(conn).row(0, named=True)
+    assert (allreduce["group"], allreduce["group_size"]) == ("", 0)
+
+
+@pytest.mark.parametrize(
+    ("sizes", "size"), [([4], 4), ([4, 4], 4), ([4, 2], 0)]
+)
+def test_communicator_known_only_by_its_handle(
+    sizes: list[int], size: int
+) -> None:
+    conn = _mpi_export()
+    for table in (
+        "MPI_COMMUNICATORS",
+        "MPI_COLLECTIVES_EVENTS",
+        "MPI_P2P_EVENTS",
+    ):
+        conn.execute(f"ALTER TABLE {table} RENAME COLUMN commUid TO commHandle")
+    conn.execute("DELETE FROM MPI_COMMUNICATORS")
+    conn.executemany(
+        "INSERT INTO MPI_COMMUNICATORS VALUES (7, ?)", [(n,) for n in sizes]
+    )
+    mpi = _host_ops(conn).filter(pl.col("api") == "mpi")
+    assert mpi["group"].to_list() == ["", "", ""]
+    assert mpi["group_size"].to_list() == [size] * 3
+
+
 # (function, size, recvSize) as nsys recorded them for a 4096-byte buffer on
 # four Open MPI ranks, and the size nccl-tests would report.
 _MEASURED = [

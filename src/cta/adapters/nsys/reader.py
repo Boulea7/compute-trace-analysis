@@ -664,7 +664,7 @@ def _ingest_process(
     }
 
 
-@plugins.register_adapter("nsys", version="2.10")
+@plugins.register_adapter("nsys", version="2.11")
 class NsysAdapter:
     """Reads Nsight Systems reports and SQLite exports, one per rank.
 
@@ -674,7 +674,7 @@ class NsysAdapter:
     """
 
     format_name = "nsys"
-    version = "2.10"
+    version = "2.11"
 
     def detect(self, path: pathlib.Path) -> bool:
         """Returns whether a file is an Nsight Systems report or export.
