@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `cta profile tensorrt` used to add `--separateProfileRun` even on TensorRT 11, where separate profiling is always enabled and the flag is deprecated. CTA now omits the flag only when the selected `trtexec` help marks it deprecated or lists `--exportProfile` without it. If the help probe fails or is inconclusive, the flag is retained to preserve timing exports on older versions and let the capture report startup errors normally (#124).
+
 - When `cta profile nsys -- torchrun` ran once per Slurm node, the bundles of all nodes numbered their ranks from 0, so analyzing them together merged ranks of different nodes. Only tables in which every row had rank 0 were moved to the node's own rank. All ranks of a capture now move together: the second of two nodes with 8 ranks each has ranks 8 to 15 (#26).
 
 - A trace without step markers is treated as one step, step 0, but calls made before its first kernel or after its last one had step -1, and plots limited to that step left them out. In one Nsight Systems capture these were 1,219 of 1,762 runtime calls. Runtime calls, and the MPI and UCX calls of Nsight Systems, are now all in step 0. Kineto and JAX traces had the same problem. The kineto adapter's version is now 2.12 and jax's 2.3, so those traces are ingested again once too (#26).

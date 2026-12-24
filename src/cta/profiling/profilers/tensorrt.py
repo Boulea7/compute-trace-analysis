@@ -6,6 +6,7 @@ from collections.abc import Sequence
 import os
 import pathlib
 import shutil
+import subprocess
 
 import orjson
 
@@ -15,6 +16,7 @@ from cta.profiling import base
 _TRTEXEC_NAMES = frozenset({"trtexec", "trtexec.exe"})
 _EXPORT_PATHS_FILE = "_tensorrt_export_paths.json"
 _EXPORT_FLAGS = ("--exportTimes", "--exportProfile", "--exportLayerInfo")
+_HELP_TIMEOUT_S = 10
 
 
 def _find_trtexec(ctx: base.ProfilerContext) -> str:
@@ -31,6 +33,28 @@ def _find_trtexec(ctx: base.ProfilerContext) -> str:
             "executable=/path/to/trtexec)."
         )
     return str(exe)
+
+
+def _needs_separate_profile_run(exe: str, ctx: base.ProfilerContext) -> bool:
+    """Returns False only if trtexec's help deprecates or drops the flag."""
+    try:
+        help_text = subprocess.run(
+            [exe, "--help"],
+            check=True,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=_HELP_TIMEOUT_S,
+            env=dict(ctx.env) if ctx.env is not None else None,
+            cwd=ctx.cwd,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return True
+    for line in help_text.splitlines():
+        if line.split(maxsplit=1)[:1] == ["--separateProfileRun"]:
+            return "[deprecated]" not in line.casefold()
+    # Without a known flag this is not trtexec's help, so it proves nothing.
+    return "--exportProfile" not in help_text
 
 
 def _has_flag(args: Sequence[str], flag: str) -> bool:
@@ -56,8 +80,8 @@ class TensorRTProfiler:
 
     Injects ``--exportTimes``, ``--exportProfile``, ``--exportLayerInfo``,
     ``--profilingVerbosity=detailed`` (required so engine layer info carries
-    layer types, precisions and tactics), and ``--separateProfileRun`` (so
-    per-layer CUDA synchronizations do not skew end-to-end latency timings).
+    layer types, precisions and tactics), and ``--separateProfileRun`` to
+    preserve timing exports on older TensorRT versions.
 
     Options (``--opt key=value``):
         times: Inject ``--exportTimes`` (default ``True``).
@@ -66,7 +90,8 @@ class TensorRTProfiler:
         profiling_verbosity: Value for ``--profilingVerbosity`` when
             ``layer_info`` is enabled (default ``"detailed"``).
         separate_profile_run: Inject ``--separateProfileRun`` when both
-            ``times`` and ``profile`` are enabled (default ``True``).
+            ``times`` and ``profile`` are enabled, unless trtexec's help
+            confirms it is deprecated or absent (default ``True``).
         executable: Explicit path to the ``trtexec`` binary (used when
             ``command`` passes only flags rather than starting with
             ``trtexec``).
@@ -142,6 +167,7 @@ class TensorRTProfiler:
             and has_profile
             and bool(ctx.options.get("separate_profile_run", True))
             and not _has_flag(existing, "--separateProfileRun")
+            and _needs_separate_profile_run(cmd[0], ctx)
         ):
             injected.append("--separateProfileRun")
 

@@ -7,10 +7,12 @@ import contextlib
 import datetime
 import json
 import pathlib
+import subprocess
 import sys
 import time
 import types
 from typing import Any
+from unittest import mock
 
 import polars as pl
 import pytest
@@ -355,7 +357,16 @@ def test_nsys_ncu_trtexec_command_and_conversion(
     # tensorrt (trtexec)
     trt_p = tensorrt_prof.TensorRTProfiler()
     trt_ctx = _ctx(tmp_path / "trt", options={"executable": "/opt/trtexec"})
-    trt_cmd = trt_p.build_command(["--onnx=model.onnx"], trt_ctx)
+    with mock.patch.object(
+        subprocess,
+        "run",
+        return_value=subprocess.CompletedProcess(
+            ["/opt/trtexec", "--help"],
+            0,
+            stdout="  --separateProfileRun  Do not attach the profiler\n",
+        ),
+    ):
+        trt_cmd = trt_p.build_command(["--onnx=model.onnx"], trt_ctx)
     assert trt_cmd[0] == "/opt/trtexec"
     assert any(arg.startswith("--exportTimes=") for arg in trt_cmd)
     assert any(arg.startswith("--exportProfile=") for arg in trt_cmd)
@@ -419,6 +430,138 @@ def test_nsys_ncu_trtexec_command_and_conversion(
     jtop_tables = jtop_prof.JtopProfiler().convert(jtop_ctx)
     assert "samples" in jtop_tables
     assert cache_dir is not None
+
+
+_EXPORT_HELP = "  --exportProfile=<file>      Write the profile information\n"
+_SEPARATE_HELP = "  --separateProfileRun        Do not attach the profiler\n"
+_DEPRECATED_HELP = (
+    "  --separateProfileRun        [Deprecated] Separate profile run is now "
+    "always enabled. This flag is a no-op.\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("help_text", "expected"),
+    [
+        (_EXPORT_HELP + _SEPARATE_HELP, True),
+        (_EXPORT_HELP + _DEPRECATED_HELP, False),
+        (_EXPORT_HELP, False),
+        (_EXPORT_HELP + "  --separateProfileRunExtra   Other\n", False),
+        ("", True),
+        ("Starting container\n", True),
+    ],
+)
+def test_trtexec_separate_profile_run_follows_help(
+    tmp_path: pathlib.Path, help_text: str, expected: bool
+) -> None:
+    exe = "/opt/trt/bin/trtexec"
+    with mock.patch.object(
+        subprocess,
+        "run",
+        return_value=subprocess.CompletedProcess([exe, "--help"], 0, help_text),
+    ):
+        cmd = tensorrt_prof.TensorRTProfiler().build_command(
+            [exe, "--onnx=model.onnx"], _ctx(tmp_path)
+        )
+    assert ("--separateProfileRun" in cmd) is expected
+    assert any(arg.startswith("--exportTimes=") for arg in cmd)
+    assert any(arg.startswith("--exportProfile=") for arg in cmd)
+
+
+@pytest.mark.parametrize(
+    ("options", "profiler_args", "expected"),
+    [
+        ({"separate_profile_run": False}, (), False),
+        ({"times": False}, (), False),
+        ({"profile": False}, (), False),
+        ({}, ("--separateProfileRun",), True),
+    ],
+)
+def test_trtexec_skips_help_probe_when_not_injecting_flag(
+    tmp_path: pathlib.Path,
+    options: dict[str, Any],
+    profiler_args: tuple[str, ...],
+    expected: bool,
+) -> None:
+    ctx = _ctx(tmp_path, options=options, profiler_args=profiler_args)
+    with mock.patch.object(subprocess, "run") as run:
+        cmd = tensorrt_prof.TensorRTProfiler().build_command(
+            ["trtexec", "--onnx=model.onnx"], ctx
+        )
+    run.assert_not_called()
+    assert cmd.count("--separateProfileRun") == int(expected)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        FileNotFoundError(),
+        subprocess.CalledProcessError(1, ["trtexec", "--help"]),
+        subprocess.TimeoutExpired(["trtexec", "--help"], 10),
+    ],
+)
+def test_trtexec_help_probe_failure_keeps_the_flag(
+    tmp_path: pathlib.Path, error: Exception
+) -> None:
+    with mock.patch.object(subprocess, "run", side_effect=error):
+        cmd = tensorrt_prof.TensorRTProfiler().build_command(
+            ["trtexec", "--onnx=model.onnx"], _ctx(tmp_path)
+        )
+    assert "--separateProfileRun" in cmd
+
+
+def test_trtexec_startup_error_is_not_masked_by_probe(
+    tmp_path: pathlib.Path,
+) -> None:
+    exe = tmp_path / "trtexec"
+    exe.write_text("#!/bin/sh\nexit 127\n", encoding="utf-8")
+    exe.chmod(0o755)
+    with pytest.raises(cta.ProfileCommandError) as info:
+        cta.profile_command(
+            "tensorrt",
+            [str(exe), "--onnx=model.onnx"],
+            out_dir=tmp_path / "bundle",
+        )
+    assert info.value.exit_code == 127
+
+
+def test_trtexec_probe_uses_profile_command_environment(
+    tmp_path: pathlib.Path,
+) -> None:
+    trtexec_fixture.write_timing(tmp_path / "times.json")
+    trtexec_fixture.write_layers(
+        tmp_path / "profile.json", tmp_path / "layer_info.json"
+    )
+    exe = tmp_path / "trtexec"
+    exe.write_text(
+        f"#!{sys.executable}\n"
+        "import os, pathlib, shutil, sys\n"
+        "assert os.environ['CTA_TEST_TRT'] == '11'\n"
+        "assert pathlib.Path('times.json').is_file()\n"
+        "args = sys.argv[1:]\n"
+        "if args == ['--help']:\n"
+        "    print('  --separateProfileRun [Deprecated] Always enabled')\n"
+        "    sys.exit(0)\n"
+        "assert '--separateProfileRun' not in args\n"
+        "for flag, source in [('exportTimes', 'times.json'), "
+        "('exportProfile', 'profile.json'), "
+        "('exportLayerInfo', 'layer_info.json')]:\n"
+        "    dest = next(a.split('=', 1)[1] for a in args "
+        "if a.startswith('--' + flag + '='))\n"
+        "    shutil.copyfile(source, dest)\n",
+        encoding="utf-8",
+    )
+    exe.chmod(0o755)
+    result = cta.profile_command(
+        "tensorrt",
+        ["./trtexec", "--onnx=model.onnx"],
+        out_dir=tmp_path / "bundle",
+        cwd=tmp_path,
+        env={"CTA_TEST_TRT": "11"},
+    )
+    assert {"steps", "kernels", "trt_profile", "trt_engine"} <= set(
+        result.tables
+    )
 
 
 def test_perf_command_and_script_conversion(tmp_path: pathlib.Path) -> None:
