@@ -348,6 +348,21 @@ def test_ops_launched_in_nested_or_overlapping_steps_are_kept(
     assert tables["runtime"]["calls"].to_list() == [4]
 
 
+def test_runtime_calls_of_an_unmarked_trace_are_all_in_step_zero(
+    tmp_path: pathlib.Path,
+) -> None:
+    events = _process_name_events(1)
+    events.append(_device_op(0, "fusion.1", 100.0, 50.0, 0))
+    events += [_launch_call(1, 10.0), _launch_call(2, 900.0)]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        tables = _ingest(
+            _write_trace(tmp_path / "h.trace.json.gz", events), tmp_path / "o"
+        )
+    assert tables["steps"]["step"].to_list() == [0]
+    assert tables["runtime_calls"]["step"].to_list() == [0, 0]
+
+
 def test_host_launch_calls_fill_runtime_and_runtime_calls_tables(
     tmp_path: pathlib.Path,
 ) -> None:

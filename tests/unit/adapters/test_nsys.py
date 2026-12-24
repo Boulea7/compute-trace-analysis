@@ -278,9 +278,21 @@ def test_real_gpu_metrics_of_two_gpus_keep_their_own_names(
 
 
 def _write_processes(
-    path: pathlib.Path, devices_by_pid: dict[int, list[int]], steps: int = 3
+    path: pathlib.Path,
+    devices_by_pid: dict[int, list[int]],
+    steps: int = 3,
+    gpus: dict[tuple[int, int], int] | None = None,
 ) -> None:
-    """Writes one export of the processes of ``nsys -- torchrun``."""
+    """Writes one export of the processes of ``nsys -- torchrun``.
+
+    Args:
+        path: Where to create the SQLite file.
+        devices_by_pid: The CUDA devices that each process uses.
+        steps: The number of steps of each process.
+        gpus: GPU id per process id and CUDA device. Every GPU, and GPU 9,
+            gets one metric sample with its id as the value. The highest id is
+            the machine's first GPU.
+    """
     conn = sqlite3.connect(path)
     conn.executescript(
         """
@@ -323,6 +335,37 @@ def _write_processes(
                     "VALUES (1, ?, ?, ?, 7, ?, ?)",
                     (start + 100, start + 500, device, correlation, pid << 24),
                 )
+    if gpus is not None:
+        conn.executescript(
+            """
+            CREATE TABLE TARGET_INFO_CUDA_DEVICE (
+                gpuId INTEGER, cudaId INTEGER, pid INTEGER
+            );
+            CREATE TABLE TARGET_INFO_GPU (id INTEGER, cuDevice INTEGER);
+            CREATE TABLE TARGET_INFO_GPU_METRICS (
+                typeId INTEGER, metricId INTEGER, metricName TEXT
+            );
+            CREATE TABLE GPU_METRICS (
+                typeId INTEGER, metricId INTEGER, timestamp INTEGER, value REAL
+            );
+            """
+        )
+        conn.executemany(
+            "INSERT INTO TARGET_INFO_CUDA_DEVICE VALUES (?, ?, ?)",
+            [(gpu, device, pid) for (pid, device), gpu in gpus.items()],
+        )
+        for gpu in {*gpus.values(), 9}:
+            conn.execute(
+                "INSERT INTO TARGET_INFO_GPU VALUES (?, ?)", (gpu, -gpu)
+            )
+            type_id = 0x1000100000000 + gpu
+            conn.execute(
+                "INSERT INTO TARGET_INFO_GPU_METRICS VALUES (?, 1, ?)",
+                (type_id, "SMs Active"),
+            )
+            conn.execute(
+                "INSERT INTO GPU_METRICS VALUES (?, 1, 1200, ?)", (type_id, gpu)
+            )
     conn.commit()
     conn.close()
 
@@ -364,6 +407,122 @@ def test_processes_with_their_own_gpus_are_ranks(
     assert calls.height == kernels.height
     assert sorted(set(calls["rank"])) == sorted(ranks)
     assert kernels["step"].is_between(0, 2).all()
+
+
+@pytest.mark.parametrize(
+    ("processes", "ranks"),
+    [
+        ({"node0": 2, "node1": 1}, {"node0": [0, 1], "node1": [2]}),
+        ({"node0": 1, "node1": 2}, {"node0": [0], "node1": [1, 2]}),
+        ({"a_rank1": 1, "b_rank0": 2}, {"a_rank1": [2], "b_rank0": [0, 1]}),
+        ({"rank0": 2, "rank2": 2}, {"rank0": [0, 1], "rank2": [4, 5]}),
+        ({"rank3": 1}, {"rank3": [3]}),
+        ({"rank1": 1, "rank3": 1}, {"rank1": [1], "rank3": [3]}),
+    ],
+    ids=[
+        "larger_first",
+        "smaller_first",
+        "named_out_of_order",
+        "missing_report_counts_as_the_largest",
+        "one_named_report",
+        "named_reports_of_one_rank",
+    ],
+)
+def test_ranks_of_several_reports_do_not_collide(
+    tmp_path: pathlib.Path,
+    processes: dict[str, int],
+    ranks: dict[str, list[int]],
+) -> None:
+    paths = []
+    for offset, (name, count) in enumerate(processes.items()):
+        paths.append(tmp_path / f"{name}.sqlite")
+        pids = range(100 * (offset + 1), 100 * (offset + 1) + count)
+        _write_processes(
+            paths[-1], {pid: [i] for i, pid in enumerate(pids)}, 3 + offset
+        )
+    tables = _ingest(paths, tmp_path / "out")
+    expected = {
+        rank: 3 + offset
+        for offset, name in enumerate(processes)
+        for rank in ranks[name]
+    }
+    for name in ("kernels", "steps", "runtime_calls"):
+        counts = tables[name].group_by("rank").len()
+        assert dict(counts.iter_rows()) == expected, name
+        assert tables[name].schema["rank"] == pl.Int32
+
+
+def test_ranks_that_each_see_their_gpu_as_device_zero(
+    tmp_path: pathlib.Path,
+) -> None:
+    report = tmp_path / "trace.sqlite"
+    _write_processes(
+        report, {700: [0], 800: [0]}, gpus={(700, 0): 1, (800, 0): 2}
+    )
+    tables = _ingest([report], tmp_path / "out")
+    kernels = tables["kernels"]
+    assert kernels.select("rank", "device").unique().sort("rank").rows() == [
+        (0, 0),
+        (1, 0),
+    ]
+    assert tables["steps"].group_by("rank").len()["len"].to_list() == [3, 3]
+    assert dict(tables["gpu_metrics"].select("rank", "value").iter_rows()) == {
+        0: 2.0,
+        1: 1.0,
+    }
+
+
+def test_processes_sharing_a_gpu_under_two_device_numbers_are_one_rank(
+    tmp_path: pathlib.Path,
+) -> None:
+    report = tmp_path / "trace.sqlite"
+    _write_processes(
+        report, {700: [0], 800: [1]}, gpus={(700, 0): 1, (800, 1): 1}
+    )
+    assert _ingest([report], tmp_path / "out")["kernels"][
+        "rank"
+    ].unique().to_list() == [0]
+
+
+def test_gpu_metrics_go_to_the_rank_that_drives_the_gpu(
+    tmp_path: pathlib.Path,
+) -> None:
+    paths = [tmp_path / "node0.sqlite", tmp_path / "node1.sqlite"]
+    for path in paths:
+        _write_processes(
+            path, {700: [0], 800: [1]}, gpus={(700, 0): 1, (800, 1): 0}
+        )
+    gpu_metrics = _ingest(paths, tmp_path / "out")["gpu_metrics"]
+    assert sorted(gpu_metrics.select("rank", "value").rows()) == [
+        (0, 1.0),
+        (1, 0.0),
+        (2, 1.0),
+        (3, 0.0),
+    ]
+
+
+def test_gpu_metrics_of_a_gpu_that_no_process_used_are_left_out(
+    tmp_path: pathlib.Path,
+) -> None:
+    report = tmp_path / "trace.sqlite"
+    _write_processes(report, {700: [1]}, gpus={(700, 0): 0, (700, 1): 3})
+    gpu_metrics = _ingest([report], tmp_path / "out")["gpu_metrics"]
+    assert gpu_metrics.select("rank", "value").rows() == [(0, 3.0)]
+
+
+def test_gpu_metrics_of_unknown_gpus_stay_with_their_report(
+    tmp_path: pathlib.Path,
+) -> None:
+    paths = [tmp_path / "node0.sqlite", tmp_path / "node1.sqlite"]
+    for path in paths:
+        _write_processes(
+            path, {700: [0], 800: [1]}, gpus={(700, 0): 1, (800, 1): 0}
+        )
+        with contextlib.closing(sqlite3.connect(path)) as connection:
+            connection.execute("DROP TABLE TARGET_INFO_CUDA_DEVICE")
+            connection.commit()
+    gpu_metrics = _ingest(paths, tmp_path / "out")["gpu_metrics"]
+    assert sorted(gpu_metrics["rank"]) == [0, 0, 0, 2, 2, 2]
 
 
 @pytest.mark.parametrize("name", ["run#1", "run?1", "run%20x"])
@@ -551,7 +710,7 @@ def test_trace_without_step_markers_is_all_step_zero(
     with pytest.warns(RuntimeWarning, match="no NVTX step markers"):
         tables = _ingest([db_path], tmp_path / "out")
     assert tables["steps"]["step"].to_list() == [0]
-    for name in ("kernels", "network_ops"):
+    for name in ("kernels", "network_ops", "runtime_calls"):
         assert tables[name].height
         assert tables[name]["step"].unique().to_list() == [0]
 

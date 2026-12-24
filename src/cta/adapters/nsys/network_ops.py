@@ -11,25 +11,34 @@ from cta.analysis import network
 from cta.analysis import step_slicing
 
 # Calls come from MPI_* tables (with the communicator's size) and UCP submits.
+# A call without a name or that never ended is left out.
 _MPI_QUERY = """
 SELECT e.start AS start_ns, e."end" AS end_ns, s.value AS name,
-       CAST(e.commUid AS TEXT) AS "group", COALESCE(c.size, 0) AS group_size,
+       COALESCE(CAST(e.commUid AS TEXT), '') AS "group",
+       COALESCE(c.size, 0) AS group_size,
        COALESCE(e.size, 0) AS size, COALESCE(e.recvSize, 0) AS recv_size,
        COALESCE(e.remoteRank, -1) AS peer
 FROM ({calls}) e
 JOIN StringIds s ON s.id = e.textId
-LEFT JOIN (SELECT commUid, MAX(size) AS size FROM MPI_COMMUNICATORS
-           GROUP BY commUid) c ON c.commUid = e.commUid
+LEFT JOIN ({communicators}) c ON c.comm = e.comm
+WHERE s.value IS NOT NULL AND e."end" > e.start
 """
+# A handle can be reused, so its size only counts if it is the same each time.
+_COMMUNICATORS = """
+SELECT {key} AS comm, MAX(size) AS size FROM MPI_COMMUNICATORS
+GROUP BY {key} HAVING MIN(size) = MAX(size)
+"""
+_NO_COMMUNICATORS = "SELECT NULL AS comm, 0 AS size"
 # The peer of a point-to-point call is the remote rank in its communicator.
 _MPI_CALLS = {
     "MPI_P2P_EVENTS": (
-        'SELECT start, "end", textId, commUid, size, NULL AS recvSize, '
-        "{remote_rank} AS remoteRank FROM MPI_P2P_EVENTS"
+        'SELECT start, "end", textId, {comm_uid} AS commUid, {comm} AS comm, '
+        "size, NULL AS recvSize, {remote_rank} AS remoteRank "
+        "FROM MPI_P2P_EVENTS"
     ),
     "MPI_COLLECTIVES_EVENTS": (
-        'SELECT start, "end", textId, commUid, size, recvSize, '
-        "NULL AS remoteRank FROM MPI_COLLECTIVES_EVENTS"
+        'SELECT start, "end", textId, {comm_uid} AS commUid, {comm} AS comm, '
+        "size, recvSize, NULL AS remoteRank FROM MPI_COLLECTIVES_EVENTS"
     ),
 }
 # Restricts a table of calls to one process of a multi-process report.
@@ -40,18 +49,52 @@ _UCX_QUERY = """
 SELECT e.start AS start_ns, e."end" AS end_ns, s.value AS name,
        COALESCE(e.packedSize, 0) AS size
 FROM UCP_SUBMIT_EVENTS e JOIN StringIds s ON s.id = e.textId
+WHERE s.value IS NOT NULL AND e."end" > e.start
 """
+
+
+def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    """Returns the column names of a table; none if it does not exist."""
+    return {str(row[1]) for row in conn.execute(f"PRAGMA table_info({table})")}
+
+
+def _mpi_query(
+    conn: sqlite3.Connection, tables: set[str], process: int | None
+) -> str:
+    """Returns the query of the MPI calls, or '' without a table of them.
+
+    Exports up to nsys 2025.5 name a communicator only by its handle, which
+    differs between ranks. It then gives the group's size, but no group.
+    """
+    communicators = _columns(conn, "MPI_COMMUNICATORS")
+    key = next((k for k in ("commUid", "commHandle") if k in communicators), "")
+    calls = []
+    for table, sql in _MPI_CALLS.items():
+        if table not in tables:
+            continue
+        columns = _columns(conn, table)
+        query = sql.format(
+            comm_uid="commUid" if "commUid" in columns else "NULL",
+            comm=key if key in columns else "NULL",
+            remote_rank="remoteRank" if "remoteRank" in columns else "NULL",
+        )
+        source = f"FROM ({_of_process(conn, table, process)})"
+        calls.append(query.replace(f"FROM {table}", source))
+    if not calls:
+        return ""
+    return _MPI_QUERY.format(
+        calls=" UNION ALL ".join(calls),
+        communicators=(
+            _COMMUNICATORS.format(key=key) if key else _NO_COMMUNICATORS
+        ),
+    )
 
 
 def _of_process(
     conn: sqlite3.Connection, table: str, process: int | None
 ) -> str:
     """Returns the query of ``table``'s calls made by ``process``."""
-    has_thread = any(
-        row[1] == "globalTid"
-        for row in conn.execute(f"PRAGMA table_info({table})")
-    )
-    if process is None or not has_thread:
+    if process is None or "globalTid" not in _columns(conn, table):
         return f"SELECT * FROM {table}"
     return _OF_PROCESS.format(table=table, process=int(process))
 
@@ -60,7 +103,7 @@ def host_network_ops(
     conn: sqlite3.Connection,
     tables: set[str],
     rank: int,
-    steps: pl.DataFrame,
+    steps: pl.DataFrame | None,
     process: int | None = None,
 ) -> pl.DataFrame:
     """Reads the MPI and UCX calls of one rank's export.
@@ -75,36 +118,25 @@ def host_network_ops(
         tables: The table names of the export.
         rank: The rank written to every row.
         steps: The rank's step ranges (``step``, ``start_ns``, ``end_ns``),
-            used to number the calls; calls outside every step get -1.
+            used to number the calls; calls outside every step get -1. None
+            if the whole trace is step 0.
         process: Process id whose calls to read, or None for every call.
 
     Returns:
         A frame conforming to ``table_schemas.NETWORK_OPS``; empty when the
-        export has no MPI or UCX tables.
+        export has no MPI or UCX tables, or no names for their calls.
     """
+    if "StringIds" not in tables:
+        return pl.DataFrame(schema=table_schemas.NETWORK_OPS)
     frames = []
-    # Older exports have no remoteRank column.
-    has_remote = any(
-        row[1] == "remoteRank"
-        for row in conn.execute("PRAGMA table_info(MPI_P2P_EVENTS)")
-    )
-    remote_rank = "remoteRank" if has_remote else "NULL"
-    calls = [
-        sql.format(remote_rank=remote_rank).replace(
-            f"FROM {table}", f"FROM ({_of_process(conn, table, process)})"
-        )
-        for table, sql in _MPI_CALLS.items()
-        if table in tables
-    ]
-    if calls and "MPI_COMMUNICATORS" in tables:
-        mpi = pl.read_database(
-            _MPI_QUERY.format(calls=" UNION ALL ".join(calls)), conn
-        )
-        frames.append(_mpi_rows(mpi))
+    mpi_query = _mpi_query(conn, tables, process)
+    if mpi_query:
+        frames.append(_mpi_rows(pl.read_database(mpi_query, conn)))
     if "UCP_SUBMIT_EVENTS" in tables:
         source = f"({_of_process(conn, 'UCP_SUBMIT_EVENTS', process)})"
         query = _UCX_QUERY.replace("UCP_SUBMIT_EVENTS", source)
         frames.append(_ucx_rows(pl.read_database(query, conn)))
+    frames = [frame for frame in frames if frame.height]
     if not frames:
         return pl.DataFrame(schema=table_schemas.NETWORK_OPS)
     ops = pl.concat(frames, how="vertical_relaxed")

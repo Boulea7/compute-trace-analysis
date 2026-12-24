@@ -19,7 +19,7 @@ def runtime_calls_frame(
     thread: np.ndarray,
     correlation: np.ndarray,
     rank: int,
-    steps: pl.DataFrame,
+    steps: pl.DataFrame | None,
 ) -> pl.DataFrame:
     """Builds a rank's runtime-call table from the reader's columns.
 
@@ -32,7 +32,8 @@ def runtime_calls_frame(
         correlation: Correlation id of each call, -1 if none.
         rank: The rank written to every row.
         steps: The rank's step ranges (``step``, ``start_ns``, ``end_ns``),
-            used to number the calls; calls outside every step get -1.
+            used to number the calls; calls outside every step get -1. None
+            if the whole trace is step 0.
 
     Returns:
         A frame conforming to ``table_schemas.RUNTIME_CALLS``, in start order.

@@ -48,27 +48,44 @@ def launcher_rank() -> tuple[int, int]:
 
 
 def tag_rank(tables: Mapping[str, TableOutput]) -> dict[str, TableOutput]:
-    """Stamps the launcher's rank on tables that were converted as rank 0.
+    """Moves the ranks of one profiler's tables to the launcher's place.
 
-    A capture of one rank sees one trace file, which the adapters number 0.
-    Without this, the bundles of several ranks would collapse into one.
+    A capture sees only its own processes, which the adapters number from 0.
+    Without this, the bundles of several launcher ranks would collapse into
+    one. A capture of several ranks, such as ``torchrun`` on one node of a
+    Slurm job, is taken to be as large as those of the launcher ranks before
+    it. Tables that hold no rank 0 carry their real ranks already.
+
+    Args:
+        tables: The tables of one profiler, which share one numbering.
+
+    Returns:
+        The tables by name, read into memory unless this is launcher rank 0.
     """
-    rank, _ = launcher_rank()
-    if rank == 0:
+    launcher, _ = launcher_rank()
+    if launcher == 0:
         return dict(tables)
-    tagged: dict[str, TableOutput] = {}
-    for name, value in tables.items():
-        frame = (
-            value
-            if isinstance(value, pl.DataFrame)
-            else pl.read_parquet(value, glob=False)
+    frames = {
+        name: value
+        if isinstance(value, pl.DataFrame)
+        else pl.read_parquet(value, glob=False)
+        for name, value in tables.items()
+    }
+    ranks = {
+        rank
+        for frame in frames.values()
+        if "rank" in frame.columns
+        for rank in frame["rank"].drop_nulls().unique()
+    }
+    first_rank = launcher * (max(ranks) + 1) if 0 in ranks else 0
+    return {
+        name: frame.with_columns(
+            (pl.col("rank") + first_rank).cast(frame.schema["rank"])
         )
-        if "rank" in frame.columns and (frame["rank"] == 0).all():
-            frame = frame.with_columns(
-                pl.lit(rank, dtype=frame.schema["rank"]).alias("rank")
-            )
-        tagged[name] = frame
-    return tagged
+        if "rank" in frame.columns
+        else frame
+        for name, frame in frames.items()
+    }
 
 
 class ProfileCommandError(RuntimeError):

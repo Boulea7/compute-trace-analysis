@@ -279,7 +279,7 @@ def pick_timeline_tables(
     raise KeyError("No timeline steps table found in bundle")
 
 
-def step_of(times_ns: np.ndarray, steps: pl.DataFrame) -> np.ndarray:
+def step_of(times_ns: np.ndarray, steps: pl.DataFrame | None) -> np.ndarray:
     """Returns the innermost step that contains each time, or -1.
 
     Steps can nest or overlap. The innermost one is the latest to start among
@@ -287,11 +287,14 @@ def step_of(times_ns: np.ndarray, steps: pl.DataFrame) -> np.ndarray:
 
     Args:
         times_ns: The times to look up.
-        steps: Step ranges with ``step``, ``start_ns`` and ``end_ns``.
+        steps: Step ranges with ``step``, ``start_ns`` and ``end_ns``, or None
+            for a trace without step markers, which is all step 0.
 
     Returns:
         One step number per time; -1 outside every step.
     """
+    if steps is None:
+        return np.zeros(len(times_ns), dtype=np.int32)
     if steps.is_empty():
         return np.full(len(times_ns), -1, dtype=np.int32)
     ranges = intervals.build_thread_ranges_arrays(
