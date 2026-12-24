@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `cta plot` only rejected an unknown `--format` when it saved the figure, after reading and analysing the whole trace. It now checks the format first. It also accepted Matplotlib formats that the help does not list, such as `gif` and `eps`; only `pdf`, `svg` and `png` are accepted now (#136).
+
 - `cta profile tensorrt` used to add `--separateProfileRun` even on TensorRT 11, where separate profiling is always enabled and the flag is deprecated. CTA now omits the flag only when the selected `trtexec` help marks it deprecated or lists `--exportProfile` without it. If the help probe fails or is inconclusive, the flag is retained to preserve timing exports on older versions and let the capture report startup errors normally (#124).
 
 - When `cta profile nsys -- torchrun` ran once per Slurm node, the bundles of all nodes numbered their ranks from 0, so analyzing them together merged ranks of different nodes. Only tables in which every row had rank 0 were moved to the node's own rank. All ranks of a capture now move together: the second of two nodes with 8 ranks each has ranks 8 to 15 (#26).
