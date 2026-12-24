@@ -6,6 +6,7 @@ from collections.abc import Sequence
 import os
 import pathlib
 import shutil
+import subprocess
 
 import orjson
 
@@ -15,6 +16,7 @@ from cta.profiling import base
 _TRTEXEC_NAMES = frozenset({"trtexec", "trtexec.exe"})
 _EXPORT_PATHS_FILE = "_tensorrt_export_paths.json"
 _EXPORT_FLAGS = ("--exportTimes", "--exportProfile", "--exportLayerInfo")
+_HELP_TIMEOUT_S = 10
 
 
 def _find_trtexec(ctx: base.ProfilerContext) -> str:
@@ -31,6 +33,32 @@ def _find_trtexec(ctx: base.ProfilerContext) -> str:
             "executable=/path/to/trtexec)."
         )
     return str(exe)
+
+
+def _needs_separate_profile_run(exe: str, ctx: base.ProfilerContext) -> bool:
+    """Checks whether this trtexec still requires the separate-profile flag."""
+    try:
+        completed = subprocess.run(
+            [exe, "--help"],
+            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=_HELP_TIMEOUT_S,
+            env=dict(ctx.env) if ctx.env is not None else None,
+            cwd=ctx.cwd,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeError(
+            "Cannot determine whether trtexec needs --separateProfileRun "
+            "from --help. Supply the flag explicitly if supported, or use "
+            "--opt separate_profile_run=false if it is not needed."
+        ) from exc
+    for line in completed.stdout.splitlines():
+        parts = line.split(maxsplit=1)
+        if parts and parts[0] == "--separateProfileRun":
+            return "[deprecated]" not in line.casefold()
+    return False
 
 
 def _has_flag(args: Sequence[str], flag: str) -> bool:
@@ -57,7 +85,8 @@ class TensorRTProfiler:
     Injects ``--exportTimes``, ``--exportProfile``, ``--exportLayerInfo``,
     ``--profilingVerbosity=detailed`` (required so engine layer info carries
     layer types, precisions and tactics), and ``--separateProfileRun`` (so
-    per-layer CUDA synchronizations do not skew end-to-end latency timings).
+    per-layer CUDA synchronizations do not skew end-to-end latency timings)
+    when trtexec requires it.
 
     Options (``--opt key=value``):
         times: Inject ``--exportTimes`` (default ``True``).
@@ -66,7 +95,8 @@ class TensorRTProfiler:
         profiling_verbosity: Value for ``--profilingVerbosity`` when
             ``layer_info`` is enabled (default ``"detailed"``).
         separate_profile_run: Inject ``--separateProfileRun`` when both
-            ``times`` and ``profile`` are enabled (default ``True``).
+            ``times`` and ``profile`` are enabled and trtexec lists the
+            flag without deprecation (default ``True``).
         executable: Explicit path to the ``trtexec`` binary (used when
             ``command`` passes only flags rather than starting with
             ``trtexec``).
@@ -96,7 +126,8 @@ class TensorRTProfiler:
         Raises:
             ValueError: ``command`` begins with a non-``trtexec`` executable
                 (such as ``python``) instead of ``trtexec`` or model flags.
-            RuntimeError: ``trtexec`` executable cannot be located.
+            RuntimeError: ``trtexec`` cannot be located or its help cannot
+                be read to determine whether separate profiling is needed.
         """
         args = list(command)
         if not args or args[0].startswith("-"):
@@ -142,6 +173,7 @@ class TensorRTProfiler:
             and has_profile
             and bool(ctx.options.get("separate_profile_run", True))
             and not _has_flag(existing, "--separateProfileRun")
+            and _needs_separate_profile_run(cmd[0], ctx)
         ):
             injected.append("--separateProfileRun")
 

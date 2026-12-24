@@ -515,6 +515,8 @@ def profile_command(
             recorder=recorder_mod.TraceRecorder(),
             keep_raw=keep_raw,
             label=run_label,
+            env=env,
+            cwd=cwd,
         )
         sidecar_ctx: base.ProfilerContext | None = None
         sc_raw = stage_root / "sidecar_raw"
