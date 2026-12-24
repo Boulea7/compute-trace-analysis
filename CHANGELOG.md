@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `cta profile tensorrt` used to add `--separateProfileRun` even on TensorRT 11, where separate profiling is always enabled and the flag is deprecated. CTA now checks the selected `trtexec` help and adds the flag only when it is listed without deprecation, preserving separate profiling on older versions and avoiding failures once the flag is removed (#124).
+- `cta profile tensorrt` used to add `--separateProfileRun` even on TensorRT 11, where separate profiling is always enabled and the flag is deprecated. CTA now omits the flag only when the selected `trtexec` help marks it deprecated or lists `--exportProfile` without it. If the help probe fails or is inconclusive, the flag is retained to preserve timing exports on older versions and let the capture report startup errors normally (#124).
 
 - When a rank ran two loops that both number their steps from 0, such as one per GPU, `--warmup-steps` and `--max-steps` picked steps by row but kernels by step number, so they kept kernels of the other loop. On a two-GPU capture, `--max-steps 1` counted 32 kernels instead of 16, and `--warmup-steps 1` kept the 16 kernels of the step it had dropped. Each kernel, network call and runtime call now goes with the latest step of its number that had started. Steps of the same number that overlap in time, as when two threads run the same loop, count as one step and are kept or dropped together. Plots use the same rule, so `steps=a:b` no longer mixes the loops (#98).
 

@@ -36,29 +36,25 @@ def _find_trtexec(ctx: base.ProfilerContext) -> str:
 
 
 def _needs_separate_profile_run(exe: str, ctx: base.ProfilerContext) -> bool:
-    """Checks whether this trtexec still requires the separate-profile flag."""
+    """Returns False only if trtexec's help deprecates or drops the flag."""
     try:
-        completed = subprocess.run(
+        help_text = subprocess.run(
             [exe, "--help"],
             check=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
+            capture_output=True,
             text=True,
+            errors="replace",
             timeout=_HELP_TIMEOUT_S,
             env=dict(ctx.env) if ctx.env is not None else None,
             cwd=ctx.cwd,
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise RuntimeError(
-            "Cannot determine whether trtexec needs --separateProfileRun "
-            "from --help. Supply the flag explicitly if supported, or use "
-            "--opt separate_profile_run=false if it is not needed."
-        ) from exc
-    for line in completed.stdout.splitlines():
-        parts = line.split(maxsplit=1)
-        if parts and parts[0] == "--separateProfileRun":
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return True
+    for line in help_text.splitlines():
+        if line.split(maxsplit=1)[:1] == ["--separateProfileRun"]:
             return "[deprecated]" not in line.casefold()
-    return False
+    # Without a known flag this is not trtexec's help, so it proves nothing.
+    return "--exportProfile" not in help_text
 
 
 def _has_flag(args: Sequence[str], flag: str) -> bool:
@@ -95,8 +91,8 @@ class TensorRTProfiler:
         profiling_verbosity: Value for ``--profilingVerbosity`` when
             ``layer_info`` is enabled (default ``"detailed"``).
         separate_profile_run: Inject ``--separateProfileRun`` when both
-            ``times`` and ``profile`` are enabled and trtexec lists the
-            flag without deprecation (default ``True``).
+            ``times`` and ``profile`` are enabled, unless trtexec's help
+            deprecates or no longer lists it (default ``True``).
         executable: Explicit path to the ``trtexec`` binary (used when
             ``command`` passes only flags rather than starting with
             ``trtexec``).
@@ -126,8 +122,7 @@ class TensorRTProfiler:
         Raises:
             ValueError: ``command`` begins with a non-``trtexec`` executable
                 (such as ``python``) instead of ``trtexec`` or model flags.
-            RuntimeError: ``trtexec`` cannot be located or its help cannot
-                be read to determine whether separate profiling is needed.
+            RuntimeError: ``trtexec`` executable cannot be located.
         """
         args = list(command)
         if not args or args[0].startswith("-"):
