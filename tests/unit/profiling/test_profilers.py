@@ -897,3 +897,46 @@ def test_tag_rank_reads_a_table_in_a_bracketed_directory(
     tagged = base.tag_rank({"steps": tmp_path / "run[1]" / "steps.parquet"})
     assert isinstance(tagged["steps"], pl.DataFrame)
     assert tagged["steps"].rows() == [(1, 1)]
+
+
+def _tag(
+    monkeypatch: pytest.MonkeyPatch, ranks: dict[str, list[int]]
+) -> dict[str, list[int]]:
+    """The ranks of a profiler's tables after tagging, on Slurm task 1 of 2."""
+    for key in ("RANK", "OMPI_COMM_WORLD_RANK", "PMI_RANK"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("SLURM_PROCID", "1")
+    monkeypatch.setenv("SLURM_NTASKS", "2")
+    tagged = base.tag_rank(
+        {
+            name: pl.DataFrame({"rank": values}, schema={"rank": pl.Int32})
+            for name, values in ranks.items()
+        }
+    )
+    assert all(
+        isinstance(frame, pl.DataFrame) and frame.schema["rank"] == pl.Int32
+        for frame in tagged.values()
+    )
+    return {
+        name: frame["rank"].to_list()
+        for name, frame in tagged.items()
+        if isinstance(frame, pl.DataFrame)
+    }
+
+
+def test_tag_rank_moves_every_rank_of_a_capture(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ranks = {"kernels": [0, 1, 2], "gpu_metrics": [0, 0], "network_ops": [1]}
+    assert _tag(monkeypatch, ranks) == {
+        "kernels": [3, 4, 5],
+        "gpu_metrics": [3, 3],
+        "network_ops": [4],
+    }
+
+
+def test_tag_rank_keeps_real_ranks(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert _tag(monkeypatch, {"kernels": [1], "steps": []}) == {
+        "kernels": [1],
+        "steps": [],
+    }

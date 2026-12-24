@@ -160,7 +160,7 @@ def select_sources(paths: Sequence[pathlib.Path]) -> list[pathlib.Path]:
     return sorted(set(selected)) or sorted(paths)
 
 
-@plugins.register_adapter("jax", version="2.2")
+@plugins.register_adapter("jax", version="2.3")
 class JaxAdapter:
     """Reads JAX profiler traces into kernels, steps and runtime tables.
 
@@ -170,7 +170,7 @@ class JaxAdapter:
     """
 
     format_name = "jax"
-    version = "2.2"
+    version = "2.3"
 
     def detect(self, path: pathlib.Path) -> bool:
         """Checks whether a file is a JAX/XProf or Perfetto profiler trace.
@@ -521,7 +521,7 @@ def _ingest_shard(
         columns["rcall_thread"],
         columns["rcall_correlation"],
         rank,
-        steps,
+        steps if step_spans or not row_count else None,
     )
     if not row_count:
         return (

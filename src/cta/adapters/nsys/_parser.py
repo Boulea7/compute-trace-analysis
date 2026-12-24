@@ -438,7 +438,7 @@ def _read_nvtx(
 
 def _read_metrics(
     path: str, tables: set[str]
-) -> tuple[bool, list[str], np.ndarray, np.ndarray, np.ndarray]:
+) -> tuple[bool, list[str], np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Reads structured GPU_METRICS joined with TARGET_INFO_GPU_METRICS."""
     if "GPU_METRICS" not in tables or "TARGET_INFO_GPU_METRICS" not in tables:
         return (
@@ -447,6 +447,7 @@ def _read_metrics(
             np.empty(0, dtype=np.int32),
             np.empty(0, dtype=np.int64),
             np.empty(0, dtype=np.float64),
+            np.empty(0, dtype=np.int16),
         )
     conn = open_read_only(path)
     name_map: dict[str, int] = {}
@@ -454,6 +455,7 @@ def _read_metrics(
     codes = array.array("i")
     timestamps = array.array("q")
     values = array.array("d")
+    gpus = array.array("h")
     try:
         cols = _columns_of(conn, "GPU_METRICS")
         if "metricId" not in cols:
@@ -463,6 +465,7 @@ def _read_metrics(
                 np.empty(0, dtype=np.int32),
                 np.empty(0, dtype=np.int64),
                 np.empty(0, dtype=np.float64),
+                np.empty(0, dtype=np.int16),
             )
         ts_col = "timestamp" if "timestamp" in cols else "rawTimestamp"
         on = "g.metricId = t.metricId"
@@ -470,8 +473,10 @@ def _read_metrics(
             conn, "TARGET_INFO_GPU_METRICS"
         ):
             on += " AND g.typeId = t.typeId"
+        # The low byte of the type is the GPU id (TARGET_INFO_GPU.id).
+        gpu_expr = "g.typeId & 255" if "typeId" in cols else "-1"
         sql = (
-            f"SELECT t.metricName, g.{ts_col}, g.value "
+            f"SELECT t.metricName, g.{ts_col}, g.value, {gpu_expr} "
             f"FROM GPU_METRICS g JOIN TARGET_INFO_GPU_METRICS t ON {on}"
         )
         cur = conn.execute(sql)
@@ -479,11 +484,12 @@ def _read_metrics(
             batch = cur.fetchmany(_FETCH_CHUNK)
             if not batch:
                 break
-            for metric_name, ts, val in batch:
+            for metric_name, ts, val, gpu in batch:
                 text = "None" if metric_name is None else str(metric_name)
                 codes.append(_intern(name_map, names, text))
                 timestamps.append(0 if ts is None else int(ts))
                 values.append(0.0 if val is None else float(val))
+                gpus.append(-1 if gpu is None else gpu)
     finally:
         conn.close()
     return (
@@ -492,7 +498,38 @@ def _read_metrics(
         _arr_to_np(codes, np.int32),
         _arr_to_np(timestamps, np.int64),
         _arr_to_np(values, np.float64),
+        _arr_to_np(gpus, np.int16),
     )
+
+
+def _read_device_gpus(
+    conn: sqlite3.Connection, tables: set[str]
+) -> dict[tuple[int, int], tuple[int, int]]:
+    """Reads which GPU each process's CUDA devices are.
+
+    CUDA numbers the devices a process can see, so with a
+    ``CUDA_VISIBLE_DEVICES`` per process each one's GPU is device 0.
+
+    Returns:
+        ``(process id, CUDA device)`` mapped to the GPU's id, as GPU metrics
+        use it, and its CUDA number on the whole machine (its id if unknown).
+        Empty for exports that do not say.
+    """
+    if "TARGET_INFO_CUDA_DEVICE" not in tables:
+        return {}
+    numbers = (
+        dict(conn.execute("SELECT id, cuDevice FROM TARGET_INFO_GPU"))
+        if "cuDevice" in _columns_of(conn, "TARGET_INFO_GPU")
+        else {}
+    )
+    gpus: dict[tuple[int, int], tuple[int, int]] = {}
+    for process, device, gpu in conn.execute(
+        "SELECT pid, cudaId, gpuId FROM TARGET_INFO_CUDA_DEVICE "
+        "WHERE gpuId IS NOT NULL"
+    ):
+        number = numbers.get(gpu)
+        gpus[process, device] = (gpu, gpu if number is None else number)
+    return gpus
 
 
 def _read_summary(path: str, tables: set[str], table: str) -> dict[str, Any]:
@@ -532,6 +569,7 @@ def read_nsys(path: str) -> dict[str, Any]:
     try:
         tables = _list_tables(conn)
         string_ids = _load_string_ids(conn, tables)
+        device_gpus = _read_device_gpus(conn, tables)
     except sqlite3.Error as exc:
         raise RuntimeError(f"sqlite query failed on {path}: {exc}") from exc
     finally:
@@ -611,6 +649,8 @@ def read_nsys(path: str) -> dict[str, Any]:
         "metric_name": metrics[2],
         "metric_timestamp": metrics[3],
         "metric_value": metrics[4],
+        "metric_gpu": metrics[5],
+        "device_gpus": device_gpus,
         "runtime": runtime,
         "osrt": osrt,
         "runtime_calls": runtime_calls,

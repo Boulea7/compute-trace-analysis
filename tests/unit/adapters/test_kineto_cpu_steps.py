@@ -60,6 +60,23 @@ def test_trace_without_gpu_work_keeps_its_runtime_calls(
     assert tables["kernels"].is_empty()
 
 
+def test_runtime_calls_of_an_unmarked_trace_are_all_in_step_zero(
+    tmp_path: pathlib.Path,
+) -> None:
+    events = [
+        _event("cuda_runtime", "cudaLaunchKernel", 10.0, 5.0, correlation=1),
+        _event("kernel", "gemm", 100.0, 50.0, correlation=1, device=0),
+        _event("cuda_runtime", "cudaFree", 900.0, 5.0, correlation=2),
+    ]
+    trace = tmp_path / "trace.json"
+    trace.write_text(json.dumps({"traceEvents": events}))
+    artifact = models.TraceArtifact(format="kineto", paths=(trace,))
+    written = reader.KinetoAdapter().ingest(artifact, tmp_path / "out")
+    assert pl.read_parquet(written["steps"])["step"].to_list() == [0]
+    calls = pl.read_parquet(written["runtime_calls"])
+    assert calls["step"].to_list() == [0, 0]
+
+
 def test_cpu_only_trace_has_steps_and_no_kernels(
     tmp_path: pathlib.Path,
 ) -> None:

@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- When `cta profile nsys -- torchrun` ran once per Slurm node, the bundles of all nodes numbered their ranks from 0, so analyzing them together merged ranks of different nodes. Only tables in which every row had rank 0 were moved to the node's own rank. All ranks of a capture now move together: the second of two nodes with 8 ranks each has ranks 8 to 15 (#26).
+
+- A trace without step markers is treated as one step, step 0, but calls made before its first kernel or after its last one had step -1, and plots limited to that step left them out. In one Nsight Systems capture these were 1,219 of 1,762 runtime calls. Runtime calls, and the MPI and UCX calls of Nsight Systems, are now all in step 0. Kineto and JAX traces had the same problem. The kineto adapter's version is now 2.12 and jax's 2.3, so those traces are ingested again once too (#26).
+
+- Ranks that each see their GPU as device 0, because the launcher sets `CUDA_VISIBLE_DEVICES`, were merged into one rank when one Nsight Systems report held them all. They are now separate ranks, told apart by the GPU behind the device number (#26).
+
+- GPU metrics of an Nsight Systems report with several ranks all went to its first rank. Each rank now gets the samples of its own GPUs. Samples of a GPU that no profiled process used are left out: on a machine with one busy and one idle GPU, `sm_active_median_pct` came out as 0 (#26).
+
+- Nsight Systems reports with different numbers of processes could give the same rank twice: a report of two processes and one of a single process gave ranks 0, 1 and 1. A report's ranks now follow those of the reports before it. GPU metrics got the number of their report as their rank, so the metrics of a second two-process report were matched to rank 1 of the first. They now get a rank of their own report (#26).
+
+- An Nsight Systems export crashed if it had no `StringIds` table or if an MPI or UCX call in it had no name, and a call that never ended got null times. Without an `MPI_COMMUNICATORS` table, all MPI calls were dropped. They are now read without that table. Their group size is then unknown, so an allreduce counts as its buffer times the number of ranks, which is what nsys records. Calls without a name or an end are left out, and a call without a communicator has an empty group instead of a null one (#26).
+
+- MPI captures from nsys versions that name a communicator only by its handle failed with `no such column: commUid`. NVIDIA documents that layout for 2024.1 and 2025.5. These captures are now read, with group sizes but no group names, because a handle differs between ranks. The nsys adapter's version is now 2.11, so traces are ingested again once (#26).
+
 - When a rank ran two loops that both number their steps from 0, such as one per GPU, `--warmup-steps` and `--max-steps` picked steps by row but kernels by step number, so they kept kernels of the other loop. On a two-GPU capture, `--max-steps 1` counted 32 kernels instead of 16, and `--warmup-steps 1` kept the 16 kernels of the step it had dropped. Each kernel, network call and runtime call now goes with the latest step of its number that had started. Steps of the same number that overlap in time, as when two threads run the same loop, count as one step and are kept or dropped together. Plots use the same rule, so `steps=a:b` no longer mixes the loops (#98).
 
 - `--max-steps 0` and negative values were read as no limit, and a negative `--warmup-steps` was ignored. Both are now errors, on the command line, in a manifest and in the Python API (#25).

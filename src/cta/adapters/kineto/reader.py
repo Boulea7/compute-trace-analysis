@@ -28,7 +28,7 @@ from cta.analysis import step_slicing
 _XPROF_HEAD_RE = re.compile(r'\{\s*"displayTimeUnit"\s*:\s*"ns"')
 
 
-@plugins.register_adapter("kineto", version="2.11")
+@plugins.register_adapter("kineto", version="2.12")
 class KinetoAdapter:
     """Reads PyTorch Profiler (Kineto) Chrome traces, one file per rank.
 
@@ -38,7 +38,7 @@ class KinetoAdapter:
     """
 
     format_name = "kineto"
-    version = "2.11"
+    version = "2.12"
 
     def detect(self, path: pathlib.Path) -> bool:
         """Returns whether a file looks like a Kineto Chrome trace.
@@ -173,7 +173,7 @@ def _marked_steps(columns: dict[str, Any], rank: int) -> pl.DataFrame:
 
 
 def _runtime_calls(
-    columns: dict[str, Any], rank: int, steps: pl.DataFrame
+    columns: dict[str, Any], rank: int, steps: pl.DataFrame | None
 ) -> pl.DataFrame:
     """Builds the runtime-call table of one rank."""
     return runtime_calls.runtime_calls_frame(
@@ -313,7 +313,8 @@ def _ingest_shard(
     # Launches are asynchronous: a kernel belongs to the step whose CPU range
     # issued it, not the one it runs in.
     issue_ns = intervals.launch_or_start(launch_ns, gpu_start_ns)
-    if len(columns["step_id"]):
+    is_marked = len(columns["step_id"]) > 0
+    if is_marked:
         steps = _marked_steps(columns, rank)
         kernel_steps = step_slicing.step_of(issue_ns, steps)
     else:
@@ -330,7 +331,7 @@ def _ingest_shard(
         kernels,
         steps,
         _network_ops(columns, kernels, order),
-        _runtime_calls(columns, rank, steps),
+        _runtime_calls(columns, rank, steps if is_marked else None),
     )
 
 
