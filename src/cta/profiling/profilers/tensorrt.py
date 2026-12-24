@@ -58,6 +58,14 @@ def _needs_separate_profile_run(exe: str, ctx: base.ProfilerContext) -> bool:
     return "--exportProfile" not in help_text
 
 
+def _file_stamp(path: pathlib.Path) -> list[int] | None:
+    """Returns the modification time and size of a file, None without one."""
+    if not path.is_file():
+        return None
+    info = path.stat()
+    return [info.st_mtime_ns, info.st_size]
+
+
 def _has_flag(args: Sequence[str], flag: str) -> bool:
     """Returns whether ``flag`` (or ``flag=...``) appears in ``args``."""
     prefix = f"{flag}="
@@ -175,12 +183,13 @@ class TensorRTProfiler:
             injected.append("--separateProfileRun")
 
         # Record any user-specified export paths so convert() finds them even
-        # when they live outside ctx.raw_dir.
-        user_exports: dict[str, str] = {}
+        # when they live outside ctx.raw_dir, and can tell old files from new.
+        user_exports: dict[str, tuple[str, list[int] | None]] = {}
         for flag in _EXPORT_FLAGS:
             val = _extract_flag_value(existing, flag)
             if val:
-                user_exports[flag] = str(pathlib.Path(val).resolve())
+                path = (pathlib.Path(ctx.cwd or ".") / val).resolve()
+                user_exports[flag] = (str(path), _file_stamp(path))
         if user_exports:
             ctx.tables_dir.mkdir(parents=True, exist_ok=True)
             (ctx.tables_dir / _EXPORT_PATHS_FILE).write_bytes(
@@ -195,12 +204,20 @@ class TensorRTProfiler:
             path.resolve(): path for path in sorted(ctx.raw_dir.rglob("*.json"))
         }
         exports_record = ctx.tables_dir / _EXPORT_PATHS_FILE
-        user_exports: dict[str, str] = {}
+        user_exports: dict[str, tuple[str, list[int] | None]] = {}
         if exports_record.is_file():
             user_exports = orjson.loads(exports_record.read_bytes())
-        for raw_path in user_exports.values():
+        for flag, (raw_path, stamp_before) in user_exports.items():
             ext_path = pathlib.Path(raw_path).resolve()
-            if ext_path.is_file() and ext_path not in candidates:
+            stamp = _file_stamp(ext_path)
+            if stamp is not None and stamp == stamp_before:
+                warnings.warn(
+                    f"trtexec did not write {flag}={ext_path}. The file there "
+                    "is older than this run, so it was ignored.",
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
+            elif stamp is not None and ext_path not in candidates:
                 candidates[ext_path] = ext_path
                 if ctx.keep_raw:
                     dst = ctx.raw_dir / ext_path.name

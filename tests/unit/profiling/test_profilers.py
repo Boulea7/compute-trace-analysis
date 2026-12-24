@@ -6,6 +6,7 @@ from collections.abc import Iterator, Sequence
 import contextlib
 import datetime
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -41,6 +42,9 @@ from tests._fixtures import trtexec as trtexec_fixture
 
 REAL_CPU_DIR = (
     pathlib.Path(__file__).resolve().parents[2] / "data_real" / "i" / "cprofile"
+)
+REAL_TRTEXEC_DIR = (
+    pathlib.Path(__file__).resolve().parents[2] / "data_real" / "k" / "trtexec"
 )
 
 _SAMPLE_PERF_SCRIPT = (
@@ -333,6 +337,108 @@ def test_trtexec_warns_when_requested_timings_are_missing(
     assert ("steps" in tables) is has_timing
 
 
+@pytest.mark.parametrize("rewritten", [False, True])
+@pytest.mark.parametrize(
+    ("flag", "name", "table"),
+    [
+        ("--exportTimes", "times.json", "steps"),
+        ("--exportProfile", "profile.json", "trt_profile"),
+        ("--exportLayerInfo", "layer_info.json", "trt_engine"),
+    ],
+)
+def test_trtexec_ignores_exports_older_than_the_run(
+    tmp_path: pathlib.Path,
+    recwarn: pytest.WarningsRecorder,
+    flag: str,
+    name: str,
+    table: str,
+    rewritten: bool,
+) -> None:
+    ctx = _ctx(tmp_path, options={"separate_profile_run": False})
+    trtexec_fixture.write_timing(ctx.raw_dir / "times.json")
+    trtexec_fixture.write_layers(
+        ctx.raw_dir / "profile.json", ctx.raw_dir / "layer_info.json"
+    )
+    user_path = tmp_path / "user.json"
+    (ctx.raw_dir / name).rename(user_path)
+    os.utime(user_path, (1, 1))
+    profiler = tensorrt_prof.TensorRTProfiler()
+    profiler.build_command(["trtexec", f"{flag}={user_path}"], ctx)
+    if rewritten:
+        os.utime(user_path)
+    tables = profiler.convert(ctx)
+    assert (table in tables) is rewritten
+    warned = [f"did not write {flag}=" in str(w.message) for w in recwarn]
+    assert any(warned) is not rewritten
+
+
+def _replay_trtexec(path: pathlib.Path, capture: str, *exports: str) -> str:
+    source = REAL_TRTEXEC_DIR / capture
+    if not source.is_dir():
+        pytest.skip(
+            "real captures not fetched (python scripts/fetch_real_traces.py k)"
+        )
+    names = {
+        "--exportTimes": "times.json",
+        "--exportProfile": "profile.json",
+        "--exportLayerInfo": "layer_info.json",
+    }
+    cases = "\n".join(
+        f"{flag}=*) cp '{source / names[flag]}' \"${{arg#*=}}\" ;;"
+        for flag in exports
+    )
+    path.write_text(
+        f'#!/bin/sh\nfor arg in "$@"; do case "$arg" in\n{cases}\nesac; done\n',
+        encoding="utf-8",
+    )
+    path.chmod(0o755)
+    return str(path)
+
+
+@pytest.mark.filterwarnings("ignore:trtexec")
+def test_real_trtexec_runs_sharing_an_export_path_stay_apart(
+    tmp_path: pathlib.Path,
+) -> None:
+    layers = ("--exportProfile", "--exportLayerInfo")
+    exe = tmp_path / "trtexec"
+    rows: list[int | None] = []
+    for idx, (capture, exports) in enumerate(
+        [
+            ("resnet50_fp32", ("--exportTimes", *layers)),
+            ("resnet50_fp16", layers),
+            ("resnet50_fp16", ("--exportTimes", *layers)),
+        ]
+    ):
+        trtexec = _replay_trtexec(exe, capture, *exports)
+        result = cta.profile_command(
+            "tensorrt",
+            [trtexec, "--onnx=model.onnx", "--exportTimes=times.json"],
+            out_dir=tmp_path / f"bundle{idx}",
+            cwd=tmp_path,
+        )
+        steps = result.tables.get("steps")
+        rows.append(pl.read_parquet(steps).height if steps else None)
+    assert rows == [1563, None, 4887]
+
+
+def test_trtexec_reads_relative_exports_from_the_commands_directory(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_dir = tmp_path / "run"
+    cta_dir = tmp_path / "cta"
+    cta_dir.mkdir()
+    monkeypatch.chdir(cta_dir)
+    trtexec_fixture.write_timing(cta_dir / "times.json", queries=5)
+    ctx = _ctx(tmp_path, options={"separate_profile_run": False})
+    ctx.cwd = run_dir
+    profiler = tensorrt_prof.TensorRTProfiler()
+    profiler.build_command(["trtexec", "--exportTimes=times.json"], ctx)
+    trtexec_fixture.write_timing(run_dir / "times.json", queries=7)
+    steps = profiler.convert(ctx)["steps"]
+    assert isinstance(steps, pathlib.Path)
+    assert pl.read_parquet(steps).height == 7
+
+
 def test_nsys_ncu_trtexec_command_and_conversion(
     tmp_path: pathlib.Path,
 ) -> None:
@@ -438,7 +544,6 @@ def test_nsys_ncu_trtexec_command_and_conversion(
     # User-supplied --export* paths outside raw_dir are converted and kept.
     custom_dir = tmp_path / "trt_custom_exports"
     custom_times = custom_dir / "user_times.json"
-    trtexec_fixture.write_timing(custom_times)
     trt_ctx3 = _ctx(
         tmp_path / "trt_user_path",
         options={
@@ -454,6 +559,7 @@ def test_nsys_ncu_trtexec_command_and_conversion(
     assert sum(arg.startswith("--exportTimes") for arg in trt_cmd3) == 1
     assert "--separateProfileRun" not in trt_cmd3
     assert not any(arg.startswith("--profilingVerbosity") for arg in trt_cmd3)
+    trtexec_fixture.write_timing(custom_times)
     user_tables = trt_p.convert(trt_ctx3)
     assert {"steps", "kernels"} <= set(user_tables)
     assert (trt_ctx3.raw_dir / "user_times.json").exists()
