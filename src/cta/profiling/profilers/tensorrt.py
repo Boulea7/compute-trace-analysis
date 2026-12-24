@@ -6,6 +6,7 @@ from collections.abc import Sequence
 import os
 import pathlib
 import shutil
+import warnings
 
 import orjson
 
@@ -60,7 +61,9 @@ class TensorRTProfiler:
     per-layer CUDA synchronizations do not skew end-to-end latency timings).
 
     Options (``--opt key=value``):
-        times: Inject ``--exportTimes`` (default ``True``).
+        times: Inject ``--exportTimes`` (default ``True``). With a layer
+            profile, TensorRT 10 and older write this file only if
+            ``--separateProfileRun`` is passed too.
         profile: Inject ``--exportProfile`` (default ``True``).
         layer_info: Inject ``--exportLayerInfo`` (default ``True``).
         profiling_verbosity: Value for ``--profilingVerbosity`` when
@@ -147,11 +150,11 @@ class TensorRTProfiler:
 
         # Record any user-specified export paths so convert() finds them even
         # when they live outside ctx.raw_dir.
-        user_exports: list[str] = []
+        user_exports: dict[str, str] = {}
         for flag in _EXPORT_FLAGS:
             val = _extract_flag_value(existing, flag)
             if val:
-                user_exports.append(str(pathlib.Path(val).resolve()))
+                user_exports[flag] = str(pathlib.Path(val).resolve())
         if user_exports:
             ctx.tables_dir.mkdir(parents=True, exist_ok=True)
             (ctx.tables_dir / _EXPORT_PATHS_FILE).write_bytes(
@@ -166,15 +169,17 @@ class TensorRTProfiler:
             path.resolve(): path for path in sorted(ctx.raw_dir.rglob("*.json"))
         }
         exports_record = ctx.tables_dir / _EXPORT_PATHS_FILE
+        user_exports: dict[str, str] = {}
         if exports_record.is_file():
-            for raw_path in orjson.loads(exports_record.read_bytes()):
-                ext_path = pathlib.Path(raw_path).resolve()
-                if ext_path.is_file() and ext_path not in candidates:
-                    candidates[ext_path] = ext_path
-                    if ctx.keep_raw:
-                        dst = ctx.raw_dir / ext_path.name
-                        if not dst.exists():
-                            shutil.copy2(ext_path, dst)
+            user_exports = orjson.loads(exports_record.read_bytes())
+        for raw_path in user_exports.values():
+            ext_path = pathlib.Path(raw_path).resolve()
+            if ext_path.is_file() and ext_path not in candidates:
+                candidates[ext_path] = ext_path
+                if ctx.keep_raw:
+                    dst = ctx.raw_dir / ext_path.name
+                    if not dst.exists():
+                        shutil.copy2(ext_path, dst)
 
         json_files = sorted(candidates.values())
         if not json_files:
@@ -199,5 +204,16 @@ class TensorRTProfiler:
             raise ValueError(
                 "No recognized TensorRT trtexec JSON exports found in "
                 f"{ctx.raw_dir}"
+            )
+        wants_times = ctx.options.get("times", True) or (
+            "--exportTimes" in user_exports
+        )
+        if wants_times and "steps" not in merged:
+            warnings.warn(
+                "trtexec exported no timings, so this bundle has no steps or "
+                "kernels. With a layer profile, TensorRT 10 and older write "
+                "--exportTimes only if --separateProfileRun is passed too.",
+                RuntimeWarning,
+                stacklevel=2,
             )
         return merged
