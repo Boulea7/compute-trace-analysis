@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A trace without step markers is treated as one step, step 0, but calls made before its first kernel or after its last one had step -1, and plots limited to that step left them out. In one Nsight Systems capture these were 1,219 of 1,762 runtime calls. Runtime calls, and the MPI and UCX calls of Nsight Systems, are now all in step 0. Kineto and JAX traces had the same problem. The kineto adapter's version is now 2.12 and jax's 2.3, so those traces are ingested again once too (#26).
+
 - Ranks that each see their GPU as device 0, because the launcher sets `CUDA_VISIBLE_DEVICES`, were merged into one rank when one Nsight Systems report held them all. They are now separate ranks, told apart by the GPU behind the device number (#26).
 
 - GPU metrics of an Nsight Systems report with several ranks all went to its first rank. Each rank now gets the samples of its own GPUs. Samples of a GPU that no profiled process used are left out: on a machine with one busy and one idle GPU, `sm_active_median_pct` came out as 0 (#26).

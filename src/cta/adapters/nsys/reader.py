@@ -682,7 +682,8 @@ def _ingest_process(
     else:
         kernels = pl.DataFrame(schema=table_schemas.KERNELS)
 
-    if steps.is_empty() and kernels.height:
+    has_steps = steps.height > 0
+    if not has_steps and kernels.height:
         warnings.warn(
             f"{db_path.name}: no NVTX step markers (e.g. 'ProfilerStep#N'); "
             "the whole trace is treated as one step, "
@@ -699,6 +700,8 @@ def _ingest_process(
             schema=_STEP_RANGES_SCHEMA,
         )
         kernels = kernels.with_columns(pl.lit(0, dtype=pl.Int32).alias("step"))
+    # None puts every call of an unmarked trace in step 0.
+    call_steps = steps if has_steps or kernels.is_empty() else None
     steps = table_schemas.conform(
         steps.with_columns(
             (pl.col("end_ns") - pl.col("start_ns")).alias("duration_ns"),
@@ -708,7 +711,7 @@ def _ingest_process(
     )
     with contextlib.closing(_parser.open_read_only(str(db_path))) as host_conn:
         host_ops = network_ops.host_network_ops(
-            host_conn, tables, rank, steps, process
+            host_conn, tables, rank, call_steps, process
         )
     calls = columns["runtime_calls"]
     return {
@@ -720,7 +723,7 @@ def _ingest_process(
             calls["thread"],
             calls["correlation"],
             rank,
-            steps,
+            call_steps,
         ),
         "kernels": kernels,
         "steps": steps,

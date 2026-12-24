@@ -710,7 +710,7 @@ def test_trace_without_step_markers_is_all_step_zero(
     with pytest.warns(RuntimeWarning, match="no NVTX step markers"):
         tables = _ingest([db_path], tmp_path / "out")
     assert tables["steps"]["step"].to_list() == [0]
-    for name in ("kernels", "network_ops"):
+    for name in ("kernels", "network_ops", "runtime_calls"):
         assert tables[name].height
         assert tables[name]["step"].unique().to_list() == [0]
 

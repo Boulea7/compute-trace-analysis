@@ -99,6 +99,7 @@ def test_step_of_without_steps_or_times() -> None:
     times = np.array([1, 2], dtype=np.int64)
     assert step_slicing.step_of(times, _steps()).tolist() == [-1, -1]
     assert step_slicing.step_of(times[:0], _steps((0, 0, 5))).tolist() == []
+    assert step_slicing.step_of(times, None).tolist() == [0, 0]
 
 
 def _three_steps() -> pl.DataFrame:

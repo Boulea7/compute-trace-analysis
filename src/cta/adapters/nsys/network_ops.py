@@ -103,7 +103,7 @@ def host_network_ops(
     conn: sqlite3.Connection,
     tables: set[str],
     rank: int,
-    steps: pl.DataFrame,
+    steps: pl.DataFrame | None,
     process: int | None = None,
 ) -> pl.DataFrame:
     """Reads the MPI and UCX calls of one rank's export.
@@ -118,7 +118,8 @@ def host_network_ops(
         tables: The table names of the export.
         rank: The rank written to every row.
         steps: The rank's step ranges (``step``, ``start_ns``, ``end_ns``),
-            used to number the calls; calls outside every step get -1.
+            used to number the calls; calls outside every step get -1. None
+            if the whole trace is step 0.
         process: Process id whose calls to read, or None for every call.
 
     Returns:

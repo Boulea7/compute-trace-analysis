@@ -347,10 +347,11 @@ def test_host_ops_from_an_export() -> None:
     assert rows["ucx", "send"]["bytes"] == 1024
 
 
-def _host_ops(conn: sqlite3.Connection) -> pl.DataFrame:
+def _host_ops(
+    conn: sqlite3.Connection, steps: pl.DataFrame | None = None
+) -> pl.DataFrame:
     """The MPI and UCX calls of an export, in start order."""
     tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master")}
-    steps = pl.DataFrame({"step": [0], "start_ns": [0], "end_ns": [9000]})
     ops = network_ops.host_network_ops(conn, tables, 0, steps)
     assert ops.schema == table_schemas.NETWORK_OPS
     return ops.sort("start_ns")
@@ -419,6 +420,10 @@ def test_communicator_known_only_by_its_handle(
     mpi = _host_ops(conn).filter(pl.col("api") == "mpi")
     assert mpi["group"].to_list() == ["", "", ""]
     assert mpi["group_size"].to_list() == [size] * 3
+
+
+def test_host_calls_of_an_unmarked_trace_are_all_in_step_zero() -> None:
+    assert _host_ops(_mpi_export())["step"].to_list() == [0, 0, 0, 0]
 
 
 # (function, size, recvSize) as nsys recorded them for a 4096-byte buffer on
