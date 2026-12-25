@@ -106,11 +106,12 @@ def _is_copy_str(text: str) -> bool:
 
 @functools.lru_cache(maxsize=8192)
 def _classify_op(name: str, hlo_op_raw: str) -> int:
-    if _is_comm_str(name) or (hlo_op_raw and _is_comm_str(hlo_op_raw)):
+    if _is_comm_str(name):
         return 1
+    # XLA names a collective's HLO op on the copies that set it up too.
     if _is_copy_str(name):
         return 2
-    return 0
+    return 1 if _is_comm_str(hlo_op_raw) else 0
 
 
 @functools.lru_cache(maxsize=8192)
@@ -200,8 +201,10 @@ def _build_derived_op_columns(
         (_parse_transfer_bytes(s) for s in strings), dtype=np.int64, count=k
     )
 
-    is_comm = (comm_lut[op_name] | comm_lut[op_hlo_op]).astype(bool)
     is_copy = copy_lut[op_name].astype(bool)
+    is_comm = comm_lut[op_name].astype(bool) | (
+        comm_lut[op_hlo_op].astype(bool) & ~is_copy
+    )
     op_category = np.where(is_comm, 1, np.where(is_copy, 2, 0)).astype(np.int8)
     op_bytes = bytes_lut[op_det]
 
