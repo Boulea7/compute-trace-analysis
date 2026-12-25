@@ -84,7 +84,7 @@ if rows.get("kernels"):
 if any("cycle" in str(w.message) for w in caught):
     bad.append("execution graph has a cycle")
 for want in expected:
-    match = re.fullmatch(r"([a-z_]+)(?:\.([a-z]+))?([>=])(.+)", want)
+    match = re.fullmatch(r"([a-z_]+)(?:\.([a-z_]+))?([>=])(.+)", want)
     table, column, op, value = match.groups()
     if column:
         got = sorted(read(table)[column].unique()) if rows.get(table) else []

@@ -18,7 +18,7 @@ Each check prints one `PASS`, `FAIL` or `SKIP` line. Full output is in `<workdir
 
 - `cta`, `torch`, `torchvision` and `transformers` importable by `python`.
 - For the GPU script, `nsys`, `ncu` and `trtexec` on `PATH`, or `TRTEXEC_PATH` set. A missing tool is skipped.
-- Two GPUs for the DDP cases.
+- Two GPUs for the DDP and sharded JAX cases. With four, the JAX mesh has two replica groups per axis. The CPU script splits the CPU into eight JAX devices for the same check.
 - Network access on the first run, to download CIFAR-10, Tiny Shakespeare and GPT-2 into `<workdir>/data`.
 
 Optional settings:

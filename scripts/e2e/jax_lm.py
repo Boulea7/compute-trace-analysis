@@ -1,4 +1,8 @@
-"""Trains a small character-level transformer on Tiny Shakespeare in JAX."""
+"""Trains a small character-level transformer on Tiny Shakespeare in JAX.
+
+With --mesh the compiler adds collectives over part of the devices: the layers
+reduce over TP and the gradients over DP.
+"""
 
 import contextlib
 import pathlib
@@ -8,10 +12,12 @@ import common
 import jax
 import jax.numpy as jnp
 import numpy as np
+from jax.sharding import Mesh, NamedSharding, PartitionSpec
 
 p = common.parser(batch=32)
 p.add_argument("--dim", type=int, default=256)
 p.add_argument("--layers", type=int, default=4)
+p.add_argument("--mesh", help="split the batch and the MLPs over DPxTP devices, as in 2x2")
 args = p.parse_args()
 SEQ, HEADS = 128, 4
 
@@ -61,15 +67,26 @@ def train(params, x, y):
     return jax.tree.map(lambda p, g: p - 0.05 * g, params, grads), loss
 
 
-params = init(jax.random.PRNGKey(0))
+def place(value, *spec):
+    if not args.mesh:
+        return jnp.asarray(value)
+    dp, tp = map(int, args.mesh.split("x"))
+    devices = np.array(jax.devices()[: dp * tp]).reshape(dp, tp)
+    mesh = Mesh(devices, ("dp", "tp"))
+    return jax.device_put(value, NamedSharding(mesh, PartitionSpec(*spec)))
+
+
+params = jax.tree.map(place, init(jax.random.PRNGKey(0)))
+for blk in params["blocks"]:
+    blk["up"], blk["down"] = place(blk["up"], None, "tp"), place(blk["down"], "tp")
 rng = np.random.default_rng(0)
 
 
 def one_step(i):
     global params
     starts = rng.integers(0, len(data) - SEQ - 1, args.batch)
-    x = jnp.asarray(np.stack([data[s : s + SEQ] for s in starts]))
-    y = jnp.asarray(np.stack([data[s + 1 : s + SEQ + 1] for s in starts]))
+    x = place(np.stack([data[s : s + SEQ] for s in starts]), "dp")
+    y = place(np.stack([data[s + 1 : s + SEQ + 1] for s in starts]), "dp")
     params, loss = train(params, x, y)
     loss.block_until_ready()
 
