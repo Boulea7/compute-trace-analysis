@@ -274,8 +274,9 @@ def per_operation(ops: pl.DataFrame) -> pl.DataFrame:
     bandwidth factor follows the group size. If it is missing, count distinct
     (rank, device) pairs seen in collectives in that API and group. Host
     calls use device -1, so each rank still counts once. This assumes every
-    counted endpoint joins each collective. If the trace omits replica group
-    identifiers, counting all devices can overstate bus bandwidth.
+    counted endpoint joins each collective, which overstates bus bandwidth if
+    the trace has neither the size nor the name of smaller groups, such as a
+    JAX trace without its ``.xplane.pb`` file.
 
     Args:
         ops: A ``network_ops`` table.
@@ -334,9 +335,9 @@ def wait_skew_us(ops: pl.DataFrame) -> pl.DataFrame:
     group across (rank, device) pairs. The last endpoint to arrive waits
     least, so the spread of the call durations is the arrival skew. It does
     not depend on synchronized clocks. Other operations keep rank-based
-    matching. Posted calls are left out. Without group identifiers, calls
-    of the same size and position in separate replica groups can be matched
-    as one round.
+    matching. Posted calls are left out. If the trace does not name the
+    groups, calls of the same size and position in separate groups can be
+    matched as one round.
 
     Args:
         ops: A ``network_ops`` table.

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 import dataclasses
 import json
 import pathlib
@@ -881,3 +882,115 @@ def write_large_trace(
     parts.append("]}")
     pb.write_bytes_maybe_gz(path, "".join(parts).encode("utf-8"))
     return events
+
+
+def hlo_shape(element_type: int, *dims: int) -> bytes:
+    """Encodes a ``ShapeProto`` of one array."""
+    packed = b"".join(pb.encode_varint(dim) for dim in dims)
+    return pb.field_varint(2, element_type) + pb.field_bytes(3, packed)
+
+
+def hlo_instruction(
+    name: str,
+    opcode: str,
+    instruction_id: int,
+    shape: bytes,
+    *,
+    operands: Sequence[int] = (),
+    calls: Sequence[int] = (),
+    channel: int = 1,
+    global_ids: bool = True,
+    extra: bytes = b"",
+) -> bytes:
+    """Encodes an ``HloInstructionProto``; ``extra`` holds its groups."""
+    return b"".join(
+        [
+            pb.field_str(1, name),
+            pb.field_str(2, opcode),
+            pb.field_bytes(3, shape),
+            pb.field_varint(26, channel),
+            pb.field_varint(35, instruction_id),
+            *[pb.field_varint(36, operand) for operand in operands],
+            *[pb.field_varint(38, called) for called in calls],
+            pb.field_varint(71, int(global_ids)),
+            extra,
+        ]
+    )
+
+
+def hlo_module(
+    name: str,
+    computations: Mapping[int, Sequence[bytes]],
+    device_ids: Sequence[Sequence[int]],
+) -> bytes:
+    """Encodes an ``HloModuleProto``.
+
+    Args:
+        name: Module name.
+        computations: Encoded instructions by computation id.
+        device_ids: Global device ids by partition, then by replica.
+    """
+    assignment = pb.field_varint(1, len(device_ids[0])) + pb.field_varint(
+        2, len(device_ids)
+    )
+    for replicas in device_ids:
+        packed = b"".join(pb.encode_varint(device) for device in replicas)
+        assignment += pb.field_bytes(3, pb.field_bytes(1, packed))
+    parts = [pb.field_str(1, name)]
+    for computation_id, instructions in computations.items():
+        parts.append(
+            pb.field_bytes(
+                3,
+                b"".join(pb.field_bytes(2, i) for i in instructions)
+                + pb.field_varint(5, computation_id),
+            )
+        )
+    return b"".join([*parts, pb.field_bytes(15, assignment)])
+
+
+def hlo_metadata_plane(*modules: bytes) -> bytes:
+    """Encodes the ``/host:metadata`` plane, as a field of an ``XSpace``."""
+    parts = [pb.field_str(2, "/host:metadata")]
+    for program_id, module in enumerate(modules, start=1):
+        stat = pb.field_varint(1, 1) + pb.field_bytes(
+            6, pb.field_bytes(1, module)
+        )
+        meta = pb.field_varint(1, program_id) + pb.field_bytes(5, stat)
+        parts.append(pb.field_bytes(4, _encode_map_entry(program_id, meta)))
+    stat_meta = pb.field_varint(1, 1) + pb.field_str(2, "Hlo Proto")
+    parts.append(pb.field_bytes(5, _encode_map_entry(1, stat_meta)))
+    return pb.field_bytes(1, b"".join(parts))
+
+
+def clique_planes(cliques: Sequence[tuple[int, int, str]]) -> bytes:
+    """Encodes a GPU plane and a host plane with ``AcquireClique`` events.
+
+    Args:
+        cliques: The (local device number, rank, devices) of each event, the
+            devices written as XLA does: ``devices=2:[0,1]``.
+    """
+    stat_names = {1: "device", 2: "rank", 3: "clique_key"}
+    host = pb.field_str(2, "/host:CPU")
+    lines = b""
+    for device, rank, members in cliques:
+        key_id = len(stat_names) + 1
+        stat_names[key_id] = f"{members}; local_participants=1"
+        stats = [
+            pb.field_varint(1, 1) + pb.field_varint(4, device),
+            pb.field_varint(1, 2) + pb.field_varint(4, rank),
+            pb.field_varint(1, 3) + pb.field_varint(7, key_id),
+        ]
+        event = pb.field_varint(1, 300) + b"".join(
+            pb.field_bytes(4, stat) for stat in stats
+        )
+        other = pb.field_varint(1, 301) + pb.field_varint(3, 5)
+        lines += pb.field_bytes(4, other) + pb.field_bytes(4, event)
+    host += pb.field_bytes(3, lines)
+    for event_id, name in ((300, "AcquireClique"), (301, "LockGpuClique")):
+        meta = pb.field_varint(1, event_id) + pb.field_str(2, name)
+        host += pb.field_bytes(4, _encode_map_entry(event_id, meta))
+    for stat_id, name in stat_names.items():
+        meta = pb.field_varint(1, stat_id) + pb.field_str(2, name)
+        host += pb.field_bytes(5, _encode_map_entry(stat_id, meta))
+    device_plane = pb.field_str(2, "/device:GPU:0")
+    return pb.field_bytes(1, device_plane) + pb.field_bytes(1, host)

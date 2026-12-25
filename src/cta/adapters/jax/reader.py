@@ -14,12 +14,18 @@ them each execution of the busiest jitted module is a step. Work outside every
 step (compilation, autotuning) is dropped. Work is assigned to the step whose
 host code *launched* it (the ``correlation_id`` shared by a host launch event
 and its device op), like the Kineto reader does.
+
+Events do not say how much a collective moved or between which devices. That
+comes from the HLO modules in the ``xplane.pb`` file, which is read for them
+even when the events come from another file of the same host.
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 import gzip
+import hashlib
+import itertools
 import pathlib
 import re
 from typing import Any
@@ -34,6 +40,7 @@ from cta import plugins
 from cta import table_schemas
 from cta.adapters import common
 from cta.adapters import runtime_calls
+from cta.adapters.jax import _hlo
 from cta.adapters.jax import _parser
 from cta.analysis import alignment
 from cta.analysis import intervals
@@ -43,6 +50,7 @@ from cta.analysis import step_slicing
 _XPLANE_SUFFIXES = (".xplane.pb.gz", ".xplane.pb")
 _HOST_TRACE_SUFFIX = ".trace.json.gz"
 _PERFETTO_NAME = "perfetto_trace.json.gz"
+_COMPUTE, _COMM = 0, 1  # Codes of table_schemas.GPU_CATEGORIES.
 # XProf and jax's Perfetto export both start with displayTimeUnit "ns";
 # PyTorch/Kineto traces start with schemaVersion.
 _XPROF_HEAD_RE = re.compile(r'\{\s*"displayTimeUnit"\s*:\s*"ns"')
@@ -160,7 +168,41 @@ def select_sources(paths: Sequence[pathlib.Path]) -> list[pathlib.Path]:
     return sorted(set(selected)) or sorted(paths)
 
 
-@plugins.register_adapter("jax", version="2.3")
+def _find_xplane(
+    source: pathlib.Path, paths: Sequence[pathlib.Path]
+) -> pathlib.Path | None:
+    """Returns the ``xplane.pb`` file of the host that ``source`` describes."""
+    if _is_xplane_name(source.name):
+        return source
+    xplanes = [
+        path
+        for path in sorted(paths)
+        if path.parent == source.parent and _is_xplane_name(path.name)
+    ]
+    host = _host_stem(source.name)
+    if host is not None:
+        xplanes = [p for p in xplanes if _host_stem(p.name) == host]
+    # Perfetto exports do not name their host.
+    hosts = {_host_stem(path.name) for path in xplanes}
+    return xplanes[0] if len(hosts) == 1 else None
+
+
+def _read_programs(path: pathlib.Path | None) -> _hlo.Programs:
+    """Reads the HLO collectives of ``path``, none if it is missing or bad."""
+    if path is not None:
+        try:
+            return _hlo.read_programs(path)
+        except (RuntimeError, ValueError) as error:
+            warnings.warn(
+                f"{path.name}: cannot read the HLO modules ({error}); "
+                "collectives have no message size or replica group.",
+                RuntimeWarning,
+                stacklevel=3,
+            )
+    return _hlo.Programs({}, None)
+
+
+@plugins.register_adapter("jax", version="2.5")
 class JaxAdapter:
     """Reads JAX profiler traces into kernels, steps and runtime tables.
 
@@ -170,7 +212,7 @@ class JaxAdapter:
     """
 
     format_name = "jax"
-    version = "2.3"
+    version = "2.5"
 
     def detect(self, path: pathlib.Path) -> bool:
         """Checks whether a file is a JAX/XProf or Perfetto profiler trace.
@@ -227,8 +269,9 @@ class JaxAdapter:
         runtime_by_name: dict[str, list[int]] = {}
         for rank, path in enumerate(select_sources(artifact.paths)):
             columns = _parser.read_jax(str(path))
+            programs = _read_programs(_find_xplane(path, artifact.paths))
             shard_kernels, shard_steps, shard_net, shard_calls = _ingest_shard(
-                columns, rank, path.name, runtime_by_name
+                columns, rank, path.name, runtime_by_name, programs
             )
             if shard_kernels.height:
                 kernel_frames.append(shard_kernels)
@@ -342,71 +385,146 @@ def _xla_collective_op(name: str, hlo_op: str) -> str | None:
     return None
 
 
+def _match_collectives(
+    names: Sequence[str],
+    op_hlo_module: np.ndarray,
+    op_hlo_op: np.ndarray,
+    op_device: np.ndarray,
+    programs: _hlo.Programs,
+) -> tuple[np.ndarray, pl.DataFrame]:
+    """Looks up the HLO collective that each op ran.
+
+    Returns:
+        Per op a row number of the returned frame, -1 if it ran none, and a
+        frame with one row per collective and device.
+    """
+    row_of_op = np.full(len(op_hlo_op), -1, dtype=np.int64)
+    rows: list[tuple[str, str, str, int, int, int]] = []
+    code_of = {name: code for code, name in enumerate(names)}
+    key_of_op = op_hlo_module.astype(np.int64) * len(names) + op_hlo_op
+    collective_of = {
+        code_of[module] * len(names) + code_of[op]: collective
+        for (module, op), collective in programs.collectives.items()
+        if module in code_of and op in code_of
+    }
+    matched = np.flatnonzero(np.isin(key_of_op, list(collective_of)))
+    for key in np.unique(key_of_op[matched]).tolist():
+        collective = collective_of[key]
+        ops = matched[key_of_op[matched] == key]
+        devices = op_device[ops]
+        group_of = programs.groups(collective, set(devices.tolist()))
+        sizes = {len(group) for group in collective.groups}
+        for device in np.unique(devices).tolist():
+            group = group_of.get(device, ())
+            # Without its group, a device still has the size they all share.
+            size = len(group) or (min(sizes) if len(sizes) == 1 else 0)
+            row_of_op[ops[devices == device]] = len(rows)
+            rows.append(
+                (
+                    collective.op,
+                    collective.dtype,
+                    _group_label(group),
+                    size,
+                    sum(collective.sizes),
+                    len(collective.sizes),
+                )
+            )
+    return row_of_op, pl.DataFrame(
+        rows,
+        schema={
+            "collective": pl.String,
+            "dtype": pl.String,
+            "group": pl.String,
+            "group_size": pl.Int64,
+            "hlo_bytes": pl.Int64,
+            "buffers": pl.Int64,
+        },
+        orient="row",
+    )
+
+
+def _group_label(group: Sequence[int]) -> str:
+    """Names a replica group by its device ids: ``0-7``, ``0-6:2``, ``0,5``."""
+    if len(group) < 3:
+        return ",".join(map(str, group))
+    steps = {b - a for a, b in itertools.pairwise(group)}
+    if len(steps) == 1:
+        step = steps.pop()
+        return f"{group[0]}-{group[-1]}" + (f":{step}" if step > 1 else "")
+    label = ",".join(map(str, group))
+    if len(label) <= 64:
+        return label
+    digest = hashlib.sha256(label.encode()).hexdigest()[:8]
+    return f"{group[0]}..{group[-1]}#{digest}"
+
+
 def _network_ops(
     kernels: pl.DataFrame,
     names: Sequence[str],
     hlo_op_codes: np.ndarray,
     launch_ns: np.ndarray,
+    row_of_op: np.ndarray,
+    collectives: pl.DataFrame,
 ) -> pl.DataFrame:
     """Builds the ``network_ops`` table of one rank from its JAX kernels.
 
     NCCL kernels use ``api="nccl"``, non-NCCL XLA/TPU HLO collectives use
-    ``api="xla"``, and ``MemcpyP2P`` transfers use ``api="p2p"``.
+    ``api="xla"``, and ``MemcpyP2P`` transfers use ``api="p2p"``. A call takes
+    its operation, size and group from ``collectives``, or only its operation
+    from its name if the trace has no HLO module for it. NCCL may spread a
+    collective of several buffers over more than one kernel, so the size of
+    those is left unknown.
     """
     if kernels.is_empty():
         return pl.DataFrame(schema=table_schemas.NETWORK_OPS)
 
-    comm_mask = (kernels["category"] == "comm").to_numpy()
-    comm_indices = np.flatnonzero(comm_mask)
-    collective: pl.DataFrame | None = None
-    if len(comm_indices):
-        comm_names = kernels["name"].gather(comm_indices).to_list()
-        coll_rows: list[int] = []
-        coll_ops: list[str] = []
-        for idx, kname in zip(comm_indices.tolist(), comm_names, strict=True):
-            hlo_op = names[int(hlo_op_codes[idx])]
-            logical = _xla_collective_op(kname, hlo_op)
-            if logical is not None:
-                coll_rows.append(idx)
-                coll_ops.append(logical)
-        if coll_rows:
-            n_coll = len(coll_rows)
-            collective = pl.DataFrame(
-                {
-                    "row": pl.Series(coll_rows, dtype=pl.UInt32),
-                    "collective": pl.Series(coll_ops, dtype=pl.String),
-                    "dtype": pl.repeat("", n_coll, dtype=pl.String, eager=True),
-                    "group": pl.repeat("", n_coll, dtype=pl.String, eager=True),
-                    "in_elems": np.zeros(n_coll, dtype=np.int64),
-                    "out_elems": np.zeros(n_coll, dtype=np.int64),
-                    "group_size": np.zeros(n_coll, dtype=np.int64),
-                }
-            )
-
+    comm_rows = np.flatnonzero((kernels["category"] == "comm").to_numpy())
+    comm = kernels[comm_rows]
+    hlo_rows = row_of_op[comm_rows]
+    described = collectives[
+        pl.Series(hlo_rows).replace(-1, None).cast(pl.UInt32)
+    ].with_columns(
+        pl.Series("row", comm_rows, dtype=pl.UInt32),
+        pl.Series(
+            "named",
+            [
+                _xla_collective_op(name, names[code])
+                for name, code in zip(
+                    comm["name"], hlo_op_codes[comm_rows].tolist(), strict=True
+                )
+            ],
+            dtype=pl.String,
+        ),
+    )
+    collective = described.select(
+        "row",
+        pl.coalesce("collective", "named").alias("collective"),
+        "dtype",
+        "group",
+        pl.lit(0, pl.Int64).alias("in_elems"),
+        pl.lit(0, pl.Int64).alias("out_elems"),
+        "group_size",
+    ).filter(pl.col("collective").is_not_null())
     ops = network.ops_from_kernels(kernels, collective, launch_ns)
-    if not len(comm_indices):
-        return ops
 
-    # ops_from_kernels emits the comm rows first (in kernels order), followed
-    # by peer_copies. Label non-NCCL XLA collectives as api="xla" and preserve
-    # any kernel bytes recorded on comm rows.
-    n_comm = len(comm_indices)
-    comm_slice = ops.slice(0, n_comm)
-    p2p_slice = ops.slice(n_comm)
-    comm_kernels = kernels.filter(pl.col("category") == "comm")
-    is_nccl = comm_kernels["name"].str.contains(r"(?i)nccl")
-    comm_bytes = comm_kernels["bytes"]
-    comm_slice = comm_slice.with_columns(
+    # ops_from_kernels emits the comm rows first, in kernels order. HLO shapes
+    # give bytes, not elements, so they are set here.
+    is_nccl = comm["name"].str.contains(r"(?i)nccl")
+    is_sized = (described["hlo_bytes"] > 0) & (
+        ~is_nccl | (described["buffers"] == 1)
+    )
+    calls = ops.head(len(comm_rows)).with_columns(
         pl.when(is_nccl)
         .then(pl.lit("nccl"))
         .otherwise(pl.lit("xla"))
         .alias("api"),
-        pl.when(pl.col("bytes") > 0)
-        .then(pl.col("bytes"))
-        .otherwise(comm_bytes)
+        pl.when(is_sized)
+        .then(described["hlo_bytes"])
+        .otherwise(comm["bytes"])
         .alias("bytes"),
     )
-    return pl.concat([comm_slice, p2p_slice]).cast(table_schemas.NETWORK_OPS)
+    copies = ops.slice(len(comm_rows))
+    return pl.concat([calls.cast(table_schemas.NETWORK_OPS), copies])
 
 
 def _ingest_shard(
@@ -414,6 +532,7 @@ def _ingest_shard(
     rank: int,
     source: str,
     runtime_by_name: dict[str, list[int]] | None = None,
+    programs: _hlo.Programs | None = None,
 ) -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame, pl.DataFrame]:
     """Builds kernels, steps, network_ops and runtime_calls for one host.
 
@@ -423,6 +542,7 @@ def _ingest_shard(
         source: The trace's file name, for the warning.
         runtime_by_name: Per host-side API call name, the [total duration ns,
             call count] of the calls made inside a step; updated in place.
+        programs: The collectives of the host's HLO modules.
 
     Returns:
         The kernels, steps, network_ops, and runtime_calls frames.
@@ -531,6 +651,20 @@ def _ingest_shard(
             calls,
         )
 
+    row_of_op, collectives = _match_collectives(
+        names,
+        op_hlo_module,
+        op_hlo_op,
+        columns["op_device"][order],
+        programs or _hlo.Programs({}, None),
+    )
+    # JAX names instructions after its own functions, such as ppermute.3, so
+    # the parser cannot tell every collective by its name.
+    categories = columns["op_category"][order]
+    categories = np.where(
+        (row_of_op >= 0) & (categories == _COMPUTE), _COMM, categories
+    )
+
     names_arr = np.array(names, dtype=object)
     used_codes, name_rows = np.unique(op_name_codes, return_inverse=True)
     distinct = alignment.enrich_ops_df(
@@ -548,7 +682,7 @@ def _ingest_shard(
             "scope_path": pl.Series(
                 names_arr[columns["op_scope_path"][order]], dtype=pl.String
             ),
-            "category": pl.Series(columns["op_category"][order]).replace_strict(
+            "category": pl.Series(categories).replace_strict(
                 table_schemas.GPU_CATEGORIES, return_dtype=pl.String
             ),
             "start_ns": starts_ns,
@@ -573,12 +707,15 @@ def _ingest_shard(
         kernels = kernels.filter(pl.Series(keep))
         kept_hlo_op = op_hlo_op[keep]
         kept_launch_ns = op_launch_ns[keep]
+        row_of_op = row_of_op[keep]
     else:
         kept_hlo_op = op_hlo_op
         kept_launch_ns = op_launch_ns
 
     kernels = table_schemas.conform(kernels, table_schemas.KERNELS)
-    net_ops = _network_ops(kernels, names, kept_hlo_op, kept_launch_ns)
+    net_ops = _network_ops(
+        kernels, names, kept_hlo_op, kept_launch_ns, row_of_op, collectives
+    )
     return kernels, steps, net_ops, calls
 
 

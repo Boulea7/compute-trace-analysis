@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Collectives in JAX traces had 0 bytes and no group, so they had no bandwidth, and a collective over part of the devices was treated as one over all of them. An allreduce between 2 of 8 devices got the bus-bandwidth factor of 8 (1.75 instead of 1), and wait skew compared calls of different groups. The size, data type, group and group size now come from the compiled programs in the `.xplane.pb` file, which must be next to the `.trace.json.gz` file, where JAX writes it. Without it they stay empty (#82).
+
+- Newer JAX versions name collectives after their functions, such as `ppermute.3` or `psum_invariant.28`. On the CPU backend these were counted as compute and missing from the `network` aspect. They are now found by their HLO opcode. The jax adapter's version is now 2.5, so traces are ingested again once (#82).
+
+- The JAX adapter counted the small host-to-device copies that XLA makes before an all-reduce as collectives, because they carry the name of its HLO op. In one two-GPU capture they were 96 of the 114 calls in `network_ops`, and their time was in the `comm` category. Copies and memory sets are now always `memcpy` (#81).
+
 - The `topk` plot cuts names to 32 characters, and kernels with the same first 32 were drawn on top of each other, so only the longest bar could be seen. In one Kineto capture the top 20 kernels took up 15 rows. Such names now get a number, as in `sm80_xmma_gemm_f32f32_f32f32_f32 #4`, and `(anonymous namespace)::` is left out of the labels (#139).
 
 - `cta plot` only rejected an unknown `--format` when it saved the figure, after reading and analysing the whole trace. It now checks the format first. It also accepted Matplotlib formats that the help does not list, such as `gif` and `eps`; only `pdf`, `svg` and `png` are accepted now (#136).

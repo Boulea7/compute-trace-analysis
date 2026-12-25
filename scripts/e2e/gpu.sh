@@ -121,6 +121,12 @@ g_jax() {
   bundle jax-lm jax -- "${JX[@]}" --mark-steps
   run sdk-jax-lm 0 "${JX[@]}" --sdk jax --out "$B/sdk-jax-lm"
   for n in jax-lm sdk-jax-lm; do look $n "kernels>0" "steps=8"; equiv $n; done
+  two_gpus jax-mesh || return
+  local mesh=2x1  # One group; 2x2 has two per axis.
+  [ "$GPUS" -ge 4 ] && mesh=2x2
+  bundle jax-mesh jax -- "${JX[@]}" --mark-steps --mesh $mesh
+  look jax-mesh "steps=8" "network_ops.group_size=2"
+  equiv jax-mesh
 }
 
 g_trt() {

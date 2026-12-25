@@ -63,10 +63,15 @@ if "$JAX_PYTHON" -c 'import jax, cta' >/dev/null 2>&1; then
   JX=("$JAX_PYTHON" "$E/jax_lm.py")
   bundle jax-lm jax -- "${JX[@]}" --mark-steps
   run sdk-jax-lm 0 "${JX[@]}" --sdk jax --out "$B/sdk-jax-lm"
+  # XLA can split the CPU into devices, so this needs no GPU, even on a GPU machine.
+  JAX_PLATFORMS=cpu XLA_FLAGS="$XLA_FLAGS --xla_force_host_platform_device_count=8" \
+    bundle jax-mesh jax -- "${JX[@]}" --mark-steps --mesh 4x2
   look jax-lm "steps=6"
   look sdk-jax-lm "steps=6"
   equiv jax-lm
   equiv sdk-jax-lm
+  look jax-mesh "steps=6" "network_ops.group_size=2,4"
+  equiv jax-mesh
   run fail-jax 7 python -m cta profile jax -o "$B/fail-jax" -- "${JX[@]}" --steps 1 --fail 7
   nobundle fail-jax
 else
