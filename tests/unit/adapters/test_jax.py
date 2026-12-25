@@ -24,8 +24,10 @@ from cta import plugins
 from cta import table_schemas
 from cta.adapters.jax import reader as jax_reader
 from cta.adapters.kineto import reader as kineto_reader
+from cta.analysis import network
 from cta.ingest import discovery
 from tests._fixtures import jax as synth_jax
+from tests._fixtures import pb
 
 REAL_JAX_DIR = pathlib.Path(__file__).resolve().parents[2] / "data_real" / "f"
 
@@ -202,10 +204,15 @@ def _ingest(
     trace_path: pathlib.Path, out_dir: pathlib.Path
 ) -> dict[str, pl.DataFrame]:
     """Ingests one JAX trace file and reads back every table it produced."""
+    return _ingest_paths((trace_path,), out_dir)
+
+
+def _ingest_paths(
+    paths: tuple[pathlib.Path, ...], out_dir: pathlib.Path
+) -> dict[str, pl.DataFrame]:
+    """Ingests the files of one JAX trace and reads back its tables."""
     out_dir.mkdir(parents=True, exist_ok=True)
-    artifact = models.TraceArtifact(
-        format="jax", paths=(trace_path,), world_size=1
-    )
+    artifact = models.TraceArtifact(format="jax", paths=paths, world_size=1)
     return _read_tables(jax_reader.JaxAdapter().ingest(artifact, out_dir))
 
 
@@ -264,6 +271,160 @@ def test_copies_under_a_collective_hlo_op_are_not_collectives(
         assert categories["Memset"] == "memcpy"
         assert categories["loop_fusion"] == "comm"
         assert tables["network_ops"].height == 2
+
+
+_F32 = 11
+_PAIRS = pb.field_bytes(
+    87,
+    b"".join(
+        pb.field_bytes(1, pb.field_bytes(1, bytes(group)))
+        for group in ((0, 1), (2, 3))
+    ),
+)
+
+
+def _hlo_plane(
+    opcode: str = "all-reduce",
+    name: str = "all-reduce.2",
+    module_name: str = "jit_train_step",
+    operands: tuple[int, ...] = (1,),
+) -> bytes:
+    shape = synth_jax.hlo_shape(_F32, 256, 1024)
+    module = synth_jax.hlo_module(
+        module_name,
+        {
+            1: [
+                synth_jax.hlo_instruction("param.1", "parameter", 1, shape),
+                synth_jax.hlo_instruction(
+                    name, opcode, 2, shape, operands=operands, extra=_PAIRS
+                ),
+            ]
+        },
+        [[0], [1], [2], [3]],
+    )
+    return synth_jax.hlo_metadata_plane(module)
+
+
+def test_collectives_take_size_and_group_from_the_hlo_module(
+    tmp_path: pathlib.Path,
+) -> None:
+    logdir = tmp_path / "run"
+    synth_jax.write_trace(logdir / "h.trace.json.gz", steps=2, devices=4)
+    (logdir / "h.xplane.pb").write_bytes(_hlo_plane())
+    paths = tuple(sorted(logdir.iterdir()))
+    ops = _ingest_paths(paths, tmp_path / "o")["network_ops"]
+    calls = ops.filter(pl.col("api") == "nccl")
+    assert calls.height == 8
+    assert set(calls["bytes"]) == {1 << 20}
+    assert set(calls["dtype"]) == {"float32"}
+    assert set(calls["group_size"]) == {2}
+    groups = set(calls.select("device", "group").rows())
+    assert groups == {(0, "0,1"), (1, "0,1"), (2, "2,3"), (3, "2,3")}
+    row = network.per_operation(calls).row(0, named=True)
+    assert row["weighted_bytes"] == row["timed_bytes"] == 8 << 20
+
+
+def test_wait_skew_compares_the_calls_of_one_group(
+    tmp_path: pathlib.Path,
+) -> None:
+    events = [*_process_name_events(4), _step_annotation(0, 0, 600)]
+    for device, duration_us in enumerate((10, 12, 50, 54)):
+        events.append(_device_op(device, "all-reduce.2", 20, duration_us, 0))
+    trace = _write_trace(tmp_path / "h.trace.json.gz", events)
+    alone = _ingest(trace, tmp_path / "alone")["network_ops"]
+    assert network.wait_skew_us(alone)["skew_us"].to_list() == [44.0]
+    xplane = tmp_path / "h.xplane.pb"
+    xplane.write_bytes(_hlo_plane(module_name="jit_f"))
+    ops = _ingest_paths((trace, xplane), tmp_path / "o")["network_ops"]
+    assert network.wait_skew_us(ops)["skew_us"].to_list() == [3.0]
+
+
+def test_processes_that_all_number_their_gpu_0_keep_their_own_group(
+    tmp_path: pathlib.Path,
+) -> None:
+    paths = []
+    for rank in range(4):
+        host = tmp_path / f"h{rank}.trace.json.gz"
+        synth_jax.write_trace(host, steps=1, devices=1)
+        xplane = tmp_path / f"h{rank}.xplane.pb"
+        clique = (
+            0,
+            rank % 2,
+            f"devices=2:[{rank // 2 * 2},{rank // 2 * 2 + 1}]",
+        )
+        xplane.write_bytes(_hlo_plane() + synth_jax.clique_planes([clique]))
+        paths += [host, xplane]
+    ops = _ingest_paths(tuple(paths), tmp_path / "o")["network_ops"]
+    calls = ops.filter(pl.col("api") == "nccl")
+    assert calls.select("rank", "device", "group").rows() == [
+        (0, 0, "0,1"),
+        (1, 0, "0,1"),
+        (2, 0, "2,3"),
+        (3, 0, "2,3"),
+    ]
+
+
+def test_collectives_are_found_by_opcode(tmp_path: pathlib.Path) -> None:
+    trace = synth_jax.write_trace(tmp_path / "h.trace.json.gz", steps=1)
+    xplane = tmp_path / "h.xplane.pb"
+    xplane.write_bytes(_hlo_plane("all-to-all", "dot.1"))
+    tables = _ingest_paths((trace, xplane), tmp_path / "o")
+    renamed = tables["network_ops"].filter(pl.col("api") == "xla")
+    assert set(renamed["op"]) == {"alltoall"}
+    assert set(renamed["bytes"]) == {1 << 20}
+    categories = dict(tables["kernels"].select("name", "category").rows())
+    assert categories["gemm_fusion_dot.1"] == "comm"
+    assert categories["MemcpyP2P"] == "memcpy"
+
+
+def test_only_xla_calls_have_the_total_size_of_several_buffers(
+    tmp_path: pathlib.Path,
+) -> None:
+    trace = synth_jax.write_trace(tmp_path / "h.trace.json.gz", steps=1)
+    xplane = tmp_path / "h.xplane.pb"
+    for name, api, size in (
+        ("all-reduce.2", "nccl", 0),
+        ("dot.1", "xla", 2 << 20),
+    ):
+        xplane.write_bytes(_hlo_plane(name=name, operands=(1, 1)))
+        tables = _ingest_paths((trace, xplane), tmp_path / api)
+        calls = tables["network_ops"].filter(pl.col("api") == api)
+        described = calls.select("bytes", "group", "group_size").unique()
+        assert described.rows() == [(size, "0,1", 2)]
+
+
+def test_a_damaged_xplane_leaves_the_sizes_out(tmp_path: pathlib.Path) -> None:
+    trace = synth_jax.write_trace(tmp_path / "h.trace.json.gz", steps=1)
+    xplane = tmp_path / "h.xplane.pb"
+    xplane.write_bytes(_hlo_plane()[:-9])
+    with pytest.warns(RuntimeWarning, match="cannot read the HLO modules"):
+        tables = _ingest_paths((trace, xplane), tmp_path / "o")
+    calls = tables["network_ops"].filter(pl.col("api") == "nccl")
+    assert calls.select("bytes", "group", "group_size").unique().rows() == [
+        (0, "", 0)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("group", "label"),
+    [
+        ((), ""),
+        ((3,), "3"),
+        ((0, 5), "0,5"),
+        ((0, 1, 2, 3), "0-3"),
+        ((1, 3, 5), "1-5:2"),
+        ((0, 2, 2048, 2050), "0,2,2048,2050"),
+    ],
+)
+def test_group_labels(group: tuple[int, ...], label: str) -> None:
+    assert jax_reader._group_label(group) == label
+
+
+def test_long_group_labels_are_short_and_distinct() -> None:
+    first = jax_reader._group_label([*range(1000), 5000])
+    second = jax_reader._group_label([*range(999), 1000, 5000])
+    assert first != second
+    assert max(len(first), len(second)) < 32
 
 
 def test_derived_xprof_lines_do_not_double_count(
@@ -669,12 +830,17 @@ def test_real_gpu_traces_two_h200(tmp_path: pathlib.Path) -> None:
     assert annotated["network_ops"].height == 16
     assert set(annotated["network_ops"]["api"].to_list()) == {"nccl"}
     assert set(annotated["network_ops"]["op"].to_list()) == {"allreduce"}
+    described = ("bytes", "dtype", "group", "group_size")
+    expected = [(8_388_608, "bfloat16", "0,1", 2)]
+    calls = annotated["network_ops"].select(described)
+    assert calls.unique().rows() == expected
 
     with pytest.warns(RuntimeWarning, match="StepTraceAnnotation"):
         plain = ingest_profile_dir(REAL_JAX_DIR / "plain")
     assert plain["steps"].height == 9
     assert plain["network_ops"].height == 18
     assert set(plain["network_ops"]["api"].to_list()) == {"nccl"}
+    assert plain["network_ops"].select(described).unique().rows() == expected
 
     # Native .xplane.pb reading requires no xprof package and matches JSON
     # across all five tables.

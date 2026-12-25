@@ -99,7 +99,7 @@ def _module(
 
 
 def _read_one(path: pathlib.Path, module: bytes) -> _hlo.Collective:
-    found = _hlo.read_collectives(_write(path, module))
+    found = _hlo.read_programs(_write(path, module)).collectives
     assert list(found) == [("jit_f", "psum.9")]
     return found["jit_f", "psum.9"]
 
@@ -142,6 +142,10 @@ def _read_one(path: pathlib.Path, module: bytes) -> _hlo.Collective:
         ),
         (b"", ()),
         (_device_list([[0, 8]]), ()),
+        (_mesh((4, 2), [(5, None)]), ()),
+        (_mesh((0, 2), [(1, None)]), ()),
+        (pb.field_bytes(92, _iota(3, 2, (8,), ())), ()),
+        (pb.field_bytes(92, _iota(1, 1 << 40, (1 << 40,), ())), ()),
     ],
 )
 def test_replica_groups_of_every_encoding(
@@ -270,13 +274,13 @@ def test_an_async_start_stands_for_the_collective_it_wraps(
         tmp_path / "h.xplane.pb",
         synth_jax.hlo_module("jit_f", {1: [start], 7: wrapped}, _ONE_REPLICA),
     )
-    found = _hlo.read_collectives(path)
+    found = _hlo.read_programs(path).collectives
     assert found["jit_f", "reduce-scatter-start"] == _hlo.Collective(
         "reducescatter", "float32", (64,), _PAIRS
     )
 
 
-def test_programs_of_one_name_that_disagree_leave_the_collective_out(
+def test_programs_of_one_name_keep_what_they_agree_on(
     tmp_path: pathlib.Path,
 ) -> None:
     small = _module("all-reduce", _device_list(_PAIRS))
@@ -285,13 +289,84 @@ def test_programs_of_one_name_that_disagree_leave_the_collective_out(
         _device_list(_PAIRS),
         shapes=[synth_jax.hlo_shape(_F32, 64)],
     )
-    same = _write(tmp_path / "same.xplane.pb", small, small)
-    assert len(_hlo.read_collectives(same)) == 1
-    differ = _write(tmp_path / "differ.xplane.pb", small, large, small)
-    assert _hlo.read_collectives(differ) == {}
+    gather = _module("all-gather", _device_list(_PAIRS))
+    path = tmp_path / "h.xplane.pb"
+    assert _read_one(path, small).sizes == (128,)
+    for modules, collectives in (
+        ((small, small), [("allreduce", "float32", (128,), _PAIRS)]),
+        ((small, large, small), [("allreduce", "float32", (), _PAIRS)]),
+        ((small, gather, small), []),
+    ):
+        found = _hlo.read_programs(_write(path, *modules)).collectives
+        assert list(found.values()) == [
+            _hlo.Collective(*fields) for fields in collectives
+        ]
 
 
 def test_a_damaged_module_is_rejected(tmp_path: pathlib.Path) -> None:
     path = _write(tmp_path / "h.xplane.pb", b"\x1a\x7f\x00")
     with pytest.raises(ValueError, match="invalid protobuf"):
-        _hlo.read_collectives(path)
+        _hlo.read_programs(path)
+
+
+def _programs(
+    path: pathlib.Path,
+    groups: Sequence[Sequence[int]],
+    cliques: Sequence[tuple[int, int, str]],
+) -> tuple[_hlo.Programs, _hlo.Collective]:
+    module = _module("all-reduce", _device_list(groups))
+    path.write_bytes(
+        synth_jax.hlo_metadata_plane(module) + synth_jax.clique_planes(cliques)
+    )
+    programs = _hlo.read_programs(path)
+    return programs, programs.collectives["jit_f", "psum.9"]
+
+
+def test_clique_events_give_the_global_id_of_a_local_device(
+    tmp_path: pathlib.Path,
+) -> None:
+    programs, collective = _programs(
+        tmp_path / "h.xplane.pb",
+        _EVENS_ODDS,
+        [(0, 1, "devices=2:[5,6]"), (1, 0, "devices=2:[7,4]")],
+    )
+    assert programs.device_ids == {0: 6, 1: 7}
+    assert programs.groups(collective, [0, 1]) == {
+        0: (0, 2, 4, 6),
+        1: (1, 3, 5, 7),
+    }
+
+
+@pytest.mark.parametrize(
+    ("rank", "device_ids"),
+    [(1, {0: 11}), (7, {0: 17}), (8, {}), (126, {0: 136}), (127, {0: 137})],
+)
+def test_ranks_that_a_shortened_device_list_leaves_out_are_unknown(
+    tmp_path: pathlib.Path, rank: int, device_ids: dict[int, int]
+) -> None:
+    members = "devices=128:[10,11,12,13,14,15,16,17...136,137]"
+    programs, _ = _programs(
+        tmp_path / "h.xplane.pb", _PAIRS, [(0, rank, members)]
+    )
+    assert programs.device_ids == device_ids
+
+
+def test_a_local_device_with_two_global_ids_is_unknown(
+    tmp_path: pathlib.Path,
+) -> None:
+    programs, collective = _programs(
+        tmp_path / "h.xplane.pb",
+        _PAIRS,
+        [(0, 0, "devices=2:[0,1]"), (0, 1, "devices=2:[0,1]")],
+    )
+    assert programs.device_ids == {}
+    assert programs.groups(collective, [0]) == {}
+
+
+def test_groups_without_clique_events(tmp_path: pathlib.Path) -> None:
+    path = tmp_path / "h.xplane.pb"
+    programs, pairs = _programs(path, _PAIRS, [])
+    assert programs.groups(pairs, [0, 1]) == {}
+    assert programs.groups(pairs, range(8))[3] == (2, 3)
+    programs, everyone = _programs(path, [range(8)], [])
+    assert programs.groups(everyone, [0]) == {0: tuple(range(8))}
