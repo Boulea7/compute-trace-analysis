@@ -303,6 +303,41 @@ cdef class ProtoFrameSplitter:
             raise ValueError("truncated protobuf payload")
 
 
+def message_fields(const unsigned char[::1] payload) -> list[tuple[int, object]]:
+    """Splits one protobuf message into (field number, value) pairs, in order.
+
+    A varint is an int, a length-delimited field is bytes. Fixed-width fields
+    are left out.
+    """
+    cdef size_t size = <size_t>payload.shape[0]
+    cdef list out = []
+    if size == 0:
+        return out
+    cdef const unsigned char* data = &payload[0]
+    cdef size_t pos = 0
+    cdef uint64_t tag = 0, v = 0
+    cdef uint32_t w
+    while pos < size:
+        if not _read_varint(data, size, &pos, &tag) or not 8 <= tag <= 0xFFFFFFFF:
+            raise ValueError("invalid protobuf message")
+        w = <uint32_t>(tag & 7)
+        if w == 0:
+            if not _read_varint(data, size, &pos, &v):
+                raise ValueError("invalid protobuf message")
+            out.append((<uint32_t>(tag >> 3), <int64_t>v))
+        elif w == 2:
+            if not _read_varint(data, size, &pos, &v) or v > <uint64_t>(size - pos):
+                raise ValueError("invalid protobuf message")
+            out.append((
+                <uint32_t>(tag >> 3),
+                PyBytes_FromStringAndSize(<const char*>data + pos, <Py_ssize_t>v),
+            ))
+            pos += <size_t>v
+        elif not _skip_field(data, size, &pos, w):
+            raise ValueError("invalid protobuf message")
+    return out
+
+
 # ---------------------------------------------------------------------------
 # Perfetto TracePacket wire decoder.
 
