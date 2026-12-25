@@ -193,6 +193,60 @@ def test_kineto_pair_builds_and_renders_timeline_and_network_plots(
         assert out_path.stat().st_size > 200
 
 
+def _two_kernel_trace(
+    path: pathlib.Path, names: tuple[str, str], slowdown_us: float = 0.0
+) -> pathlib.Path:
+    _kineto_trace(path, slowdown_us=slowdown_us, with_copy=False)
+    path.write_text(
+        path.read_text()
+        .replace("ampere_sgemm_128x128", names[0])
+        .replace("ncclKernel_AllReduce_RING", names[1])
+    )
+    return path
+
+
+def _topk_bars(report: models.Report) -> dict[str, float]:
+    chart, _ = plots.build_chart(
+        context.DataContext(report), "topk", {"table": "by_kernel"}
+    )
+    bars = [
+        bar
+        for trace in chart.panels[0].traces
+        for bar in zip(trace.y or (), trace.x or (), strict=True)
+    ]
+    assert len(dict(bars)) == len(bars)
+    return dict(bars)
+
+
+def test_topk_keeps_kernels_with_the_same_start_on_separate_rows(
+    tmp_path: pathlib.Path,
+) -> None:
+    prefix = "sm80_xmma_gemm_f32f32_f32f32_f32"
+    names = (f"{prefix}_nn_n_tilesize64x64x8", f"{prefix}_tn_n_tilesize64x64x8")
+    base = _two_kernel_trace(tmp_path / "base.json", names)
+    cand = _two_kernel_trace(tmp_path / "cand.json", names, slowdown_us=60.0)
+    cache_dir = tmp_path / "cache"
+
+    single = _topk_bars(cta.analyze(base, cache_dir=cache_dir))
+    pair = _topk_bars(cta.compare(base, cand, cache_dir=cache_dir))
+
+    assert single == pytest.approx({f"{prefix} #0": 3.2, f"{prefix} #1": 2.0})
+    assert set(pair) == {f"{prefix} #0", f"{prefix} #1"}
+
+
+def test_topk_leaves_anonymous_namespace_out_of_labels(
+    tmp_path: pathlib.Path,
+) -> None:
+    trace = _two_kernel_trace(
+        tmp_path / "t.json",
+        ("(anonymous namespace)::softmax_kernel", "at::native::reduce_kernel"),
+    )
+
+    bars = _topk_bars(cta.analyze(trace, cache_dir=tmp_path / "cache"))
+
+    assert set(bars) == {"softmax_kernel", "at::native::reduce_kernel"}
+
+
 def test_step_trace_flags_drifting_run(tmp_path: pathlib.Path) -> None:
     drifting = _kineto_trace(
         tmp_path / "drift.json", steps=15, slowdown_us=120.0

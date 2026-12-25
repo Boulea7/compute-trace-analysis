@@ -70,7 +70,7 @@ def topk(ctx: context.DataContext, options: dict[str, Any]) -> ir.Chart:
     first_label = report.groups[0].label
     value_column = first_label if is_single_group else "delta"
     table, key_column, unit = _topk_table(report, options, value_column)
-    names = [str(name)[:32] for name in table[key_column].to_list()]
+    names = _bar_labels(table[key_column].to_list())
     values = table[value_column].to_list()
     if is_single_group:
         hotspot_bars = ir.Trace(
@@ -115,6 +115,17 @@ def topk(ctx: context.DataContext, options: dict[str, Any]) -> ir.Chart:
             invert_y=True,
         ),
     )
+
+
+def _bar_labels(names: list[Any]) -> list[str]:
+    """Shortens names and numbers the ones that would share a label."""
+    labels = [
+        str(name).replace("(anonymous namespace)::", "")[:32] for name in names
+    ]
+    return [
+        f"{label} #{rank}" if labels.count(label) > 1 else label
+        for rank, label in enumerate(labels)
+    ]
 
 
 def _topk_table(
