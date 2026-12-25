@@ -33,9 +33,9 @@ def _read_cpu_table(
 
 
 def _mean_over_trials(
-    frames: list[pl.DataFrame], key: str, *values: str
+    frames: list[pl.DataFrame], key: str, **trial_counts: int
 ) -> pl.DataFrame:
-    """Averages each entity over the trials that recorded it."""
+    """Uses the same trials as each summary metric, even for sparse rows."""
     if not frames:
         key_type = (
             pl.Struct({"name": pl.String, "module": pl.String})
@@ -43,9 +43,16 @@ def _mean_over_trials(
             else pl.String()
         )
         return pl.DataFrame(
-            schema={key: key_type, **dict.fromkeys(values, pl.Float64)}
+            schema={key: key_type, **dict.fromkeys(trial_counts, pl.Float64)}
         )
-    return pl.concat(frames).group_by(key).agg(pl.col(*values).mean())
+    return (
+        pl.concat(frames)
+        .group_by(key)
+        .agg(
+            pl.col(column).sum() / max(count, 1)
+            for column, count in trial_counts.items()
+        )
+    )
 
 
 @plugins.register_aspect(
@@ -174,11 +181,18 @@ class CpuAspect(plugins.Aspect):
             trials.append(metric_values)
             func_totals.append(
                 _mean_over_trials(
-                    trial_funcs, "name", "self_ms", "cum_ms", "calls", "samples"
+                    trial_funcs,
+                    "name",
+                    self_ms=len(trial_funcs),
+                    cum_ms=len(trial_funcs),
+                    calls=len(metric_values["total_calls"]),
+                    samples=len(metric_values["total_samples"]),
                 )
             )
             module_totals.append(
-                _mean_over_trials(trial_modules, "module", "self_ms")
+                _mean_over_trials(
+                    trial_modules, "module", self_ms=len(trial_modules)
+                )
             )
 
         specs: list[tuple[str, str, bool]] = [("total_cpu_ms", "ms", True)]

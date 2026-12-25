@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- CPU hotspot tables overstated functions and modules that appeared in only some trials. Their time and counts now include zero for trials that recorded the metric without that function or module (#51).
+
 - Collectives in JAX traces had 0 bytes and no group, so they had no bandwidth, and a collective over part of the devices was treated as one over all of them. An allreduce between 2 of 8 devices got the bus-bandwidth factor of 8 (1.75 instead of 1), and wait skew compared calls of different groups. The size, data type, group and group size now come from the compiled programs in the `.xplane.pb` file, which must be next to the `.trace.json.gz` file, where JAX writes it. Without it they stay empty (#82).
 
 - Newer JAX versions name collectives after their functions, such as `ppermute.3` or `psum_invariant.28`. On the CPU backend these were counted as compute and missing from the `network` aspect. They are now found by their HLO opcode. The jax adapter's version is now 2.5, so traces are ingested again once (#82).

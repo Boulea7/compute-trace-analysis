@@ -163,6 +163,46 @@ def test_cpu_means_include_ranks_missing_a_function(
     assert modules["run"].to_list() == [30, 10]
 
 
+@pytest.mark.parametrize("count", ["calls", "samples"])
+def test_cpu_means_include_trials_missing_a_function(
+    tmp_path: pathlib.Path, count: str
+) -> None:
+    calls, samples = (3, 0) if count == "calls" else (0, 3)
+    step = ("step", "model", calls, 10_000_000, 10_000_000, samples, 0)
+    jit = ("jit", "compiler", calls, 30_000_000, 45_000_000, samples, 0)
+    cold = _make_cpu_bundle(tmp_path, "cold", [step, jit])
+    warm = _make_cpu_bundle(tmp_path, "warm", [step])
+    other = _make_cpu_bundle(
+        tmp_path, "other", [("run", "main", 1, 1_000_000, 1_000_000, 0, 1)]
+    )
+    report = cta.analyze(
+        [cold, warm, other], ranks=[0], cache_dir=tmp_path / ".cache"
+    )
+    funcs = report.to_polars("cpu", table="by_function").sort("name")
+    assert funcs["cold"].to_list() == [15, 10]
+    assert funcs["cold_count"].to_list() == [1.5, 3]
+    assert funcs["share_pct"].to_list() == [60, 40]
+    cum = report.to_polars("cpu", table="by_cum_time").sort("name")
+    assert cum["cold"].to_list() == [22.5, 10]
+    modules = report.to_polars("cpu", table="by_module").sort("module")
+    assert modules["cold"].to_list() == [15, 10]
+
+
+def test_cpu_call_means_exclude_sample_only_trials(
+    tmp_path: pathlib.Path,
+) -> None:
+    calls = _make_cpu_bundle(
+        tmp_path, "calls", [("step", "model", 3, 10_000_000, 10_000_000, 0, 0)]
+    )
+    samples = _make_cpu_bundle(
+        tmp_path, "samples", [("step", "model", 0, 8_000_000, 8_000_000, 8, 0)]
+    )
+    report = cta.analyze([calls, samples], cache_dir=tmp_path / ".cache")
+    funcs = report.to_polars("cpu", table="by_function")
+    assert funcs["calls"].item() == 9
+    assert funcs["calls_count"].item() == 3
+
+
 def test_cpu_unranked_table_keeps_same_name_in_separate_modules(
     tmp_path: pathlib.Path,
 ) -> None:
